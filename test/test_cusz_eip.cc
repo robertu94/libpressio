@@ -12,12 +12,14 @@
 namespace {
 
 template<class T>
-void roundtrip(const char* id, std::vector<size_t> const& dims, bool relative = false, bool device_archive = false) {
+void roundtrip(const char* id, std::vector<size_t> const& dims, bool relative = false, bool device_archive = false,
+    pressio_options const& extra_options = {}) {
   pressio library;
   auto compressor = library.get_compressor(id);
   if(!compressor) GTEST_SKIP() << id << " is not enabled";
   double const bound = 1e-3;
   ASSERT_EQ(compressor->set_options({{relative ? "pressio:rel" : "pressio:abs", bound}}), 0);
+  ASSERT_EQ(compressor->set_options(extra_options), 0) << compressor->error_msg();
   size_t n = 1;
   for(auto dim : dims) n *= dim;
   std::vector<T> values(n);
@@ -29,6 +31,7 @@ void roundtrip(const char* id, std::vector<size_t> const& dims, bool relative = 
   // another compression, not with buffers left over from the first operation.
   auto decoder = compressor->clone(); // Clone with a populated encoder cache.
   ASSERT_TRUE(decoder);
+  ASSERT_EQ(compressor->set_options({{std::string(id) + ":reset", int32_t{1}}}), 0) << compressor->error_msg();
   pressio_data second_archive;
   ASSERT_EQ(compressor->compress(&input, &second_archive), 0) << compressor->error_msg();
   if(device_archive)
@@ -64,6 +67,38 @@ TEST_F(CuszEip, EipFloatDeviceArchive) {
 TEST_F(CuszEip, CuszFloat) { roundtrip<float>("cusz", {128, 64, 16}); }
 TEST_F(CuszEip, CuszDouble) { roundtrip<double>("cusz", {128, 64, 16}); }
 TEST_F(CuszEip, CuszRelative) { roundtrip<float>("cusz", {128, 64, 16}, true); }
+
+TEST_F(CuszEip, EipPresetsTilesAndCpuDecode) {
+  for(auto preset : {"a", "b"}) {
+    SCOPED_TRACE(preset);
+    roundtrip<float>("eip", {4096}, false, true,
+        {{"eip:preset", preset}, {"eip:decode", "cpu"}});
+  }
+  for(auto tile : {"1Ki", "2Ki"}) {
+    SCOPED_TRACE(tile);
+    for(auto decode : {"cpu", "gpu"}) {
+      SCOPED_TRACE(decode);
+      roundtrip<float>("eip", {16, 24, 40}, false, false,
+          {{"eip:tile", tile}, {"eip:decode", decode}});
+    }
+  }
+}
+
+TEST_F(CuszEip, CuszPipelineAndPredictorAlias) {
+  roundtrip<float>("cusz", {128, 64, 16}, false, true,
+      {{"cusz:predictor_type", "lrz"}, {"cusz:histogram_type", "generic"},
+       {"cusz:codec1_type", "hf-rev2"}, {"cusz:codec2_type", "none"}});
+  pressio library;
+  auto compressor = library.get_compressor("cusz");
+  if(!compressor) GTEST_SKIP() << "cusz is not enabled";
+  ASSERT_EQ(compressor->set_options({{"cusz:predictor_type", "spl-y24"}}), 0);
+  std::string predictor;
+  ASSERT_EQ(compressor->get_options().get("cusz:predictor", &predictor), pressio_options_key_set);
+  EXPECT_EQ(predictor, "spline_y24");
+  ASSERT_EQ(compressor->set_options({{"cusz:predictor", "lorenzo"}}), 0);
+  ASSERT_EQ(compressor->get_options().get("cusz:predictor_type", &predictor), pressio_options_key_set);
+  EXPECT_EQ(predictor, "lrz");
+}
 
 TEST_F(CuszEip, ReuseWithChangingDataShapeTypeAndBound) {
   pressio library;

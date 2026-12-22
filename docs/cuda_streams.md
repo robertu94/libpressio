@@ -46,6 +46,9 @@ EIP initializes scratch on the supplied stream. cuSZ context creation installs
 an event dependency on default-stream scratch initialization, so a supplied
 nonblocking stream does not race those initial zero-fills. This dependency does
 not block the host.
+cuSZ also writes archive headers on the default stream. The wrapper installs
+the same event dependency after archive creation, before copying the archive
+on the configured stream.
 
 Device outputs may still be in flight when a call returns. Chain operations on
 the same stream without an intervening synchronization. Before accessing results

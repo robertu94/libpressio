@@ -11,7 +11,13 @@
 #include "libpressio_ext/cpp/options.h"
 #include "libpressio_ext/cpp/pressio.h"
 #include "libpressio_ext/cpp/domain_manager.h"
+#if __has_include(<cusz.h>)
 #include <cusz.h>
+#elif __has_include(<cusz/include/cusz.h>)
+#include <cusz/include/cusz.h>
+#else
+#error "cuSZ header cusz.h not found"
+#endif
 #include <cusz/type.h>
 #include <cuda_runtime.h>
 #include <cuda.h>
@@ -101,6 +107,7 @@ class cusz_compressor_plugin : public libpressio_compressor_plugin {
     context encoder{nullptr, psz_free}, decoder{nullptr, psz_free};
     std::vector<size_t> dims;
     psz_dtype dtype = F4;
+    bool three_stage = false;
     psz_header header{};
     int device = -1;
     cudaStream_t stream = nullptr;
@@ -135,6 +142,11 @@ public:
     set(options, "cusz:max_outlier_percent", max_outlier_percent);
     set(options, "cusz:device", device);
     set(options, "cusz:predictor", predictor);
+    set(options, "cusz:predictor_type", predictor_type);
+    set(options, "cusz:histogram_type", histogram_type);
+    set(options, "cusz:codec1_type", codec1_type);
+    set(options, "cusz:codec2_type", codec2_type);
+    set_type(options, "cusz:reset", pressio_option_int32_type);
     set(options, "pressio:cuda_stream", static_cast<void*>(stream.get()));
     set(options, "cusz:cuda_stream", static_cast<void*>(stream.get()));
 
@@ -147,6 +159,10 @@ public:
     set(options, "cusz:mode_str", to_keys(bounds));
     set(options, "cusz:device", to_keys(devices));
     set(options, "cusz:predictor", to_keys(predictors));
+    set(options, "cusz:predictor_type", std::vector<std::string>{"lrz", "lrz-zz", "spl-y25", "spl-y24"});
+    set(options, "cusz:histogram_type", std::vector<std::string>{"generic", "sparse", "null"});
+    set(options, "cusz:codec1_type", std::vector<std::string>{"hf-rev2", "hfr-v2", "hfr-v4", "hfr-pbkc", "hfr-pbkgo", "lc-tcms", "lc-drh", "lc-bitr", "lc-rtr", "fzg"});
+    set(options, "cusz:codec2_type", std::vector<std::string>{"none", "lc-bitr", "lc-rtr"});
     set(options, "pressio:thread_safe", pressio_thread_safety_multiple);
     set(options, "pressio:stability", "experimental");
     
@@ -175,6 +191,11 @@ public:
     set(options, "cusz:max_outlier_percent", "max outlier percent");
     set(options, "cusz:device", "execucution device");
     set(options, "cusz:predictor", "predictor style");
+    set(options, "cusz:predictor_type", "predictor style (alias of cusz:predictor using cuSZ names)");
+    set(options, "cusz:histogram_type", "pipeline histogram stage");
+    set(options, "cusz:codec1_type", "first compression codec");
+    set(options, "cusz:codec2_type", "second compression codec");
+    set(options, "cusz:reset", "write-only trigger: set to 1 to reset reused encoder and decoder contexts");
     set(options, "cusz:cuda_stream", "Pointer to borrowed cudaStream_t. Caller must keep device buffers, compressor and stream alive until completion and synchronize before host/cross-stream access.");
     set(options, "pressio:cuda_stream", "Pointer to borrowed cudaStream_t. Caller must keep device buffers, compressor and stream alive until completion and synchronize before host/cross-stream access.");
     return options;
@@ -196,7 +217,23 @@ public:
     get(options, "cusz:radius", &radius);
     get(options, "cusz:max_outlier_percent", &max_outlier_percent);
     get(options, "cusz:device", &device);
-    get(options, "cusz:predictor", &predictor);
+    if(get(options, "cusz:predictor", &predictor) == pressio_options_key_set) {
+      if(predictor == "lorenzo") predictor_type = "lrz";
+      else if(predictor == "lorenzo_zigzag") predictor_type = "lrz-zz";
+      else if(predictor == "spline") predictor_type = "spl-y25";
+      else if(predictor == "spline_y24") predictor_type = "spl-y24";
+      else return set_error(1, "unsupported predictor: " + predictor);
+    }
+    if(get(options, "cusz:predictor_type", &predictor_type) == pressio_options_key_set) {
+      if(predictor_type == "lrz") predictor = "lorenzo";
+      else if(predictor_type == "lrz-zz") predictor = "lorenzo_zigzag";
+      else if(predictor_type == "spl-y25") predictor = "spline";
+      else if(predictor_type == "spl-y24") predictor = "spline_y24";
+      else return set_error(1, "unsupported predictor_type: " + predictor_type);
+    }
+    get(options, "cusz:histogram_type", &histogram_type);
+    get(options, "cusz:codec1_type", &codec1_type);
+    get(options, "cusz:codec2_type", &codec2_type);
   
     // arbitrary stream
     void* void_stream;
@@ -211,6 +248,17 @@ public:
         stream.reset(*cuda_stream);
     }
 
+    int32_t do_reset = 0;
+    if(get(options, "cusz:reset", &do_reset) == pressio_options_key_set && do_reset) {
+      if(cached.encoder) {
+        int status = psz_compress_reset(cached.encoder.get());
+        if(status != PSZ_SUCCESS) return set_error(status, psz_error_string(status));
+      }
+      if(cached.decoder) {
+        int status = psz_decompress_reset(cached.decoder.get());
+        if(status != PSZ_SUCCESS) return set_error(status, psz_error_string(status));
+      }
+    }
     return 0;
   }
 
@@ -259,6 +307,34 @@ public:
 
   int cuda_error(cudaError_t ec) {
     return set_error(12, cudaGetErrorString(ec));
+  }
+
+  psz_hist to_psz_hist(std::string const& s) {
+    if(s == "generic") return HistGeneric;
+    if(s == "sparse") return HistSp;
+    if(s == "null") return HistNull;
+    throw std::domain_error("unsupported histogram_type: " + s);
+  }
+
+  psz_codec to_psz_codec1(std::string const& s) {
+    if(s == "hf-rev2") return HF_r2;
+    if(s == "hfr-v2") return HFR;
+    if(s == "hfr-v4") return HFR_V4;
+    if(s == "hfr-pbkc") return HFR_PBKC;
+    if(s == "hfr-pbkgo") return HFR_PBKGO;
+    if(s == "lc-tcms") return LC_TCMS;
+    if(s == "lc-drh") return LC_DRH;
+    if(s == "lc-bitr") return LC_BITR;
+    if(s == "lc-rtr") return LC_RTR;
+    if(s == "fzg") return FZG;
+    throw std::domain_error("unsupported codec type: " + s);
+  }
+
+  psz_codec to_psz_codec2(std::string const& s) {
+    if(s == "none") return CodecNull;
+    if(s == "lc-bitr") return LC_BITR;
+    if(s == "lc-rtr") return LC_RTR;
+    throw std::domain_error("unsupported second codec type: " + s);
   }
 
 #define lp_check_cuda_error(call) { \
@@ -323,6 +399,7 @@ public:
     if(radius != 512 || booklen != 0 || coarse_pardeg != 0 || max_outlier_percent != 10.0f)
       return set_error(1, "this cuSZ API does not support custom radius, booklen, coarse_pardeg, or max_outlier_percent");
     to_cuszmode(eb_mode); // Validate before allocating a context.
+    lp_check_cuda_error(prepare_cache());
     pressio_data input = domain_manager().make_readable(cuda_domain(*stream.get()), *real_input);
     auto const dims = input.normalized_dims(3, 1);
     T* d_uncomp = (T*)input.data();
@@ -330,13 +407,16 @@ public:
     psz_header header{};
     psz_len3 uncomp_len = psz_len3{dims[0], dims[1], dims[2]};
     auto pred = to_cusz_predictor_type(predictor);
-    psz_ppl pipeline{pred, HistGeneric, HF_r2, CodecNull};
-    if(pred == LorenzoZigZag) pipeline = psz_ppl{pred, HistNull, FZG, CodecNull};
-    lp_check_cuda_error(prepare_cache());
-    if(!cached.encoder || cached.dims != dims || cached.dtype != to_cuszdtype(input.dtype())) {
-      cached.encoder.reset(psz_compress_init(to_cuszdtype(input.dtype()), uncomp_len, *stream.get()));
+    psz_ppl pipeline{pred, to_psz_hist(histogram_type), to_psz_codec1(codec1_type), to_psz_codec2(codec2_type)};
+    if(pred == LorenzoZigZag) pipeline = psz_ppl{pred, HistNull, FZG, pipeline.codec2};
+    bool three_stage = pipeline.codec2 != CodecNull;
+    if(!cached.encoder || cached.dims != dims || cached.dtype != to_cuszdtype(input.dtype()) || cached.three_stage != three_stage) {
+      cached.encoder.reset(three_stage
+          ? psz_compress_init_3stage(to_cuszdtype(input.dtype()), uncomp_len, *stream.get())
+          : psz_compress_init(to_cuszdtype(input.dtype()), uncomp_len, *stream.get()));
       cached.dims = dims;
       cached.dtype = to_cuszdtype(input.dtype());
+      cached.three_stage = three_stage;
       lp_check_cuda_error(cuda_order_context_initialization(*stream.get()));
     }
     auto& comp = cached.encoder;
@@ -368,6 +448,10 @@ public:
     size_t compressed_len = 0;
     status = psz_compress_archive(comp.get(), &header, &ptr_compressed, &compressed_len);
     if(status != PSZ_SUCCESS) return set_error(status, psz_error_string(status));
+    // cuSZ writes the archive header on the legacy default stream, even when
+    // its context uses a borrowed nonblocking stream. Order that write before
+    // copying the archive; synchronizing only our stream cannot cover it.
+    lp_check_cuda_error(cuda_order_context_initialization(*stream.get()));
     // The archive is context-owned: copy it, never adopt or free its pointer.
     *output = pressio_data::owning(pressio_byte_dtype, {compressed_len});
     lp_check_cuda_error(domains::cuda_copy_status(output->data(), ptr_compressed, compressed_len, cudaMemcpyDeviceToHost, *stream.get()));
@@ -378,6 +462,7 @@ public:
   template<class T>
   int decompress_typed(pressio_data const* real_input, pressio_data* output) {
     lp_check_cuda_error(pending_inputs.reap());
+    lp_check_cuda_error(prepare_cache());
     auto archive_view = pressio_data::nonowning(*real_input);
     archive_view.domain()->set_options({{"pressio:cuda_stream", std::any(*stream.get())}});
     pressio_data cpu_input = domain_manager().make_readable(domain_plugins().build("malloc"), archive_view);
@@ -460,6 +545,10 @@ public:
   double err_bnd = 1e-5;
   std::string eb_mode = "abs";
   std::string predictor = "lorenzo";
+  std::string predictor_type = "lrz";
+  std::string histogram_type = "generic";
+  std::string codec1_type = "hfr-pbkc";
+  std::string codec2_type = "none";
   std::string device = "cuda";
   float max_outlier_percent = 10.0;
   int32_t radius = 512;
