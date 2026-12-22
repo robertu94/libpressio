@@ -12,11 +12,14 @@ struct pressio_nonowning_domain: public pressio_domain, std::enable_shared_from_
         return opts;
     }
     domain_options get_options_impl() const override {
-        domain_options opts;
+        domain_options opts = base_options;
         set(opts, get_name(), "nonowning:domain_id", prefix_str);
         return opts;
     }
     int set_options_impl(domain_options const& opts) override {
+        // Preserve allocator-specific settings (including CUDA stream handles)
+        // when the domain manager creates a view instead of copying data.
+        for(auto const& option : opts) base_options.insert_or_assign(option.first, option.second);
         if(get(opts, get_name(), "nonowning:domain_id", prefix_str) == domain_option_key_status::key_set) {
             std::vector<std::string> accessible;
             auto base_domain = domain_plugins().build(prefix_str);
@@ -56,9 +59,12 @@ struct pressio_nonowning_domain: public pressio_domain, std::enable_shared_from_
         return prefix_str;
     }
     std::shared_ptr<pressio_domain> clone() override {
-        return domain_plugins().build(domain_id());
+        auto domain = domain_plugins().build(domain_id());
+        domain->set_options(base_options);
+        return domain;
     }
     std::string prefix_str = "malloc";
+    domain_options base_options;
     std::vector<std::string> accessible_domains{prefix_str};
 };
 pressio_register registration(domain_plugins(), "nonowning", []{return std::make_shared<pressio_nonowning_domain>();});

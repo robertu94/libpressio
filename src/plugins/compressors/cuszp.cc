@@ -5,6 +5,7 @@
 #include "libpressio_ext/cpp/options.h"
 #include "libpressio_ext/cpp/pressio.h"
 #include "libpressio_ext/cpp/domain_manager.h"
+#include "../cuda_helpers.h"
 
 namespace libpressio { namespace compressors { namespace cuszp_ns {
 
@@ -34,11 +35,15 @@ compat::optional<std::string> maybe_mode_str(cuszp_mode_t mode) {
     }
 }
 class cuszp_compressor_plugin : public libpressio_compressor_plugin {
+  int check_cuda(cudaError_t status) {
+    return status == cudaSuccess ? 0 : set_error(1, cudaGetErrorString(status));
+  }
 public:
   struct pressio_options get_options_impl() const override
   {
     struct pressio_options options;
     set(options, "pressio:abs", errBound);
+    set(options, "pressio:cuda_stream", static_cast<void*>(const_cast<cudaStream_t*>(&stream.stream)));
     set(options, "cuszp:mode", static_cast<int32_t>(mode));
     set(options, "cuszp:mode_str", maybe_mode_str(mode));
     return options;
@@ -85,6 +90,7 @@ public:
     If your dataset is sparse (consisting lots of 0s) -- plain mode will be a good choice; if your dataset exhibits non-sparse and high smoothness -- outlier mode will be a good choice.
     )");
     set(options, "cuszp:mode", "low level option to specify an undocumented mode directly");
+    set(options, "pressio:cuda_stream", "Pointer to borrowed cudaStream_t. Device output is asynchronous; caller must synchronize before host/cross-stream access and keep input, output, compressor and stream alive until completion. Private streams are reused when unset.");
     return options;
   }
 
@@ -92,6 +98,11 @@ public:
   int set_options_impl(struct pressio_options const& options) override
   {
     get(options, "pressio:abs", &errBound);
+    void* value = nullptr;
+    if(get(options, "pressio:cuda_stream", &value) == pressio_options_key_set) {
+        if(!value) return set_error(1, "pressio:cuda_stream requires a pointer to cudaStream_t");
+        if(int rc = check_cuda(stream.reset(*static_cast<cudaStream_t*>(value)))) return rc;
+    }
     std::string mode_str;
     int32_t tmp_mode = 0;
     if(get(options, "cuszp:mode_str", &mode_str) == pressio_options_key_set) {
@@ -110,14 +121,16 @@ public:
                     struct pressio_data* output) override
   {
       try {
-          auto input = domain_manager().make_readable(domain_plugins().build("cudamalloc"), *real_input);
-          *output = pressio_data::owning(pressio_byte_dtype, {pressio_dtype_size(input.dtype()) *input.num_elements()}, domain_plugins().build("cudamalloc"));
+          if(int rc = check_cuda(pending_inputs.reap())) return rc;
+          if(int rc = check_cuda(stream.ensure())) return rc;
+          auto handle = stream.get();
+          auto input = domain_manager().make_readable(cuda_domain(handle), *real_input);
+          *output = pressio_data::owning(pressio_byte_dtype, {pressio_dtype_size(input.dtype()) *input.num_elements()}, cuda_domain(handle));
           size_t comp_size = 0;
-          cudaStream_t stream;
-          cudaStreamCreate(&stream);
           cuSZp_compress(input.data(), static_cast<unsigned char *>(output->data()), input.num_elements(),
-                         &comp_size, static_cast<float>(errBound), to_cuszp_type(input), mode, stream);
-          cudaStreamDestroy(stream);
+                         &comp_size, static_cast<float>(errBound), to_cuszp_type(input), mode, handle);
+          // The cuSZp API returns comp_size on the host before returning.
+          if(int rc = check_cuda(pending_inputs.retain(std::move(input), handle))) return rc;
           output->reshape({comp_size});
       } catch(std::runtime_error const& ex)  {
           return set_error(1, ex.what());
@@ -129,14 +142,16 @@ public:
                       struct pressio_data* real_output) override
   {
       try {
-          auto input = domain_manager().make_readable(domain_plugins().build("cudamalloc"), *real_input);
-          auto output = domain_manager().make_writeable(domain_plugins().build("cudamalloc"), std::move(*real_output));
-          cudaStream_t stream;
-          cudaStreamCreate(&stream);
-          cudaMemsetAsync(output.data(), 0, output.size_in_bytes(), stream);
+          if(int rc = check_cuda(pending_inputs.reap())) return rc;
+          if(int rc = check_cuda(stream.ensure())) return rc;
+          auto handle = stream.get();
+          auto input = domain_manager().make_readable(cuda_domain(handle), *real_input);
+          auto output = domain_manager().make_writeable(cuda_domain(handle), std::move(*real_output));
+          if(int rc = check_cuda(cudaMemsetAsync(output.data(), 0, output.size_in_bytes(), handle))) return rc;
           cuSZp_decompress(output.data(), static_cast<unsigned char*>(input.data()), output.num_elements(),
-                         input.size_in_bytes(), static_cast<float>(errBound), to_cuszp_type(output), mode, stream);
-          cudaStreamDestroy(stream);
+                         input.size_in_bytes(), static_cast<float>(errBound), to_cuszp_type(output), mode, handle);
+          if(int rc = check_cuda(pending_inputs.retain(std::move(input), handle))) return rc;
+          output.domain()->set_options({{"pressio:cuda_stream", std::any(handle)}});
           *real_output = std::move(output);
       } catch (std::runtime_error const& ex) {
           return set_error(1, ex.what());
@@ -160,6 +175,8 @@ public:
   }
 
   double errBound = 1e-4;
+  cuda_stream_helper stream;
+  cuda_pending_inputs pending_inputs;
   cuszp_mode_t mode = CUSZP_MODE_PLAIN;
 };
 
