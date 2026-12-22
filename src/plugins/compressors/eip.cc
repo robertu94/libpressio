@@ -1,240 +1,198 @@
-
-#include <array>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <stdexcept>
 #include <cuda_runtime.h>
+#include <eip.h>
 #include "std_compat/memory.h"
 #include "libpressio_ext/cpp/compressor.h"
 #include "libpressio_ext/cpp/data.h"
 #include "libpressio_ext/cpp/options.h"
 #include "libpressio_ext/cpp/pressio.h"
 #include "libpressio_ext/cpp/domain_manager.h"
-#include "cusz/config/eip.hh"
-#include "cusz/kernel/predictor.hh"
-#include "cusz/kernel/spv.hh"
-#include "cusz/mem/cxx_backends.h"
-#include "cusz/hf_hl.hh"
-#include "cusz/mem/compbuf_pbk.hh"
+#include "../cuda_helpers.h"
 
 namespace libpressio { namespace compressors { namespace eip_ns {
 
-
-    constexpr size_t Radius = 128;
-using T = float; using M = uint32_t;
-using E = uint16_t;
-template <class T> using PC_ref = psz::PredConfig<T, psz::PredFunc<Toggle::ZigZagDisabled>>;
-template <class T> using GPU_xlrz_ref = psz::module::GPU_x_lorenzo_nd<T, PC_ref<T>>;
-using Buf = psz::CompressorBufferPbk2<float, 128>;
-using PC_eip = psz::PredConfig<
-        T, psz::PredFunc<
-           Toggle::ZigZagDisabled, Toggle::StatLocalEnabled, Toggle::StatGlobalDisabled,
-           Toggle::QuantGroupingDisabled, Toggle::FutureEIPEnabled>>;
-using GPU_EIP_comp_r128 = psz::module::GPU_c_lorenzo_1d_eip<f4, EIP_PC_f4, 128, 4 /* 4 points per thread, best case for perf*/>;
-using BufToggle = psz::CompressorBufferPbkToggle;
-
-BufToggle toggle_eip{.pbk_all = true};
-
 class eip_compressor_plugin : public libpressio_compressor_plugin {
+  using context = std::unique_ptr<eip_ctx, decltype(&eip_free)>;
+  struct cache {
+    context encoder{nullptr, eip_free}, decoder{nullptr, eip_free};
+    std::vector<size_t> dims;
+    eip_header header{};
+    int device = -1;
+    cudaStream_t stream = nullptr;
+    cache() = default;
+    // Cloning copies options, never live contexts or GPU allocations.
+    cache(cache const&) {}
+    cache& operator=(cache const&) {
+      encoder.reset(); decoder.reset(); dims.clear(); device = -1; stream = nullptr;
+      return *this;
+    }
+  };
+  cuda_stream_helper stream;
+  cache cached;
+  // Release staged inputs before destroying the contexts and stream.
+  cuda_pending_inputs pending_inputs;
 
-private:
-  std::unique_ptr<Buf> eip;
-  std::array<size_t, 3> dims;
-  double bound = 1e-4;
+  int prepare_cache() {
+    int device;
+    if(int rc = check_cuda(cudaGetDevice(&device))) return rc;
+    if(int rc = check_cuda(stream.ensure())) return rc;
+    auto handle = stream.get();
+    if(cached.device != device || cached.stream != handle) {
+      cached = cache{};
+      cached.device = device;
+      cached.stream = handle;
+    }
+    return 0;
+  }
+
+  int check_eip(int status, const char* operation) {
+    if(status == EIP_SUCCESS) return 0;
+    return set_error(status, std::string(operation) + " failed (EIP error " + std::to_string(status) + ")");
+  }
+
+  int check_cuda(cudaError_t status) {
+    if(status == cudaSuccess) return 0;
+    return set_error(1, cudaGetErrorString(status));
+  }
+
 public:
-  eip_compressor_plugin(): libpressio_compressor_plugin(),  eip(std::make_unique<Buf>(1, 1, 1, false /* will revise in the future*/, &toggle_eip)),  dims{1,1,1} {
-  }
-  eip_compressor_plugin(eip_compressor_plugin const& rhs): libpressio_compressor_plugin(rhs), eip(std::make_unique<Buf>(rhs.dims[0], rhs.dims[1], rhs.dims[2], false /* will revise in the future*/, &toggle_eip)), dims(rhs.dims) {
-    // Buffer size need to be deteremined on intialization.
-    eip = std::make_unique<Buf>(1, 1, 1, false /* will revise in the future*/, &toggle_eip);
-  }
-  eip_compressor_plugin& operator=(eip_compressor_plugin const& rhs){
-    // Buffer size need to be deteremined on intialization.
-    dims = rhs.dims;
-    eip = std::make_unique<Buf>(dims[0], dims[1], dims[2], false /* will revise in the future*/, &toggle_eip);
-    return *this;
-  }
-
-
-  struct pressio_options get_options_impl() const override
-  {
-    struct pressio_options options;
+  pressio_options get_options_impl() const override {
+    pressio_options options;
     set(options, "pressio:abs", bound);
+    set(options, "pressio:cuda_stream", static_cast<void*>(const_cast<cudaStream_t*>(&stream.stream)));
     return options;
   }
 
-  struct pressio_options get_configuration_impl() const override
-  {
-    struct pressio_options options;
+  pressio_options get_configuration_impl() const override {
+    pressio_options options;
     set(options, "pressio:thread_safe", pressio_thread_safety_multiple);
     set(options, "pressio:stability", "experimental");
-    std::vector<std::string> invalidations {}; 
-    std::vector<pressio_configurable const*> invalidation_children {}; 
-    set(options, "predictors:error_dependent", get_accumulate_configuration("predictors:error_dependent", invalidation_children, invalidations));
-    set(options, "predictors:error_agnostic", get_accumulate_configuration("predictors:error_agnostic", invalidation_children, invalidations));
-    set(options, "predictors:runtime", get_accumulate_configuration("predictors:runtime", invalidation_children, invalidations));
-    set(options, "pressio:highlevel", get_accumulate_configuration("pressio:highlevel", invalidation_children, std::vector<std::string>{}));
+    std::vector<pressio_configurable const*> children;
+    std::vector<std::string> error_options{"pressio:abs"};
+    set(options, "predictors:error_dependent", get_accumulate_configuration("predictors:error_dependent", children, error_options));
+    set(options, "predictors:error_agnostic", get_accumulate_configuration("predictors:error_agnostic", children, {}));
+    set(options, "predictors:runtime", get_accumulate_configuration("predictors:runtime", children, error_options));
+    set(options, "pressio:highlevel", error_options);
     return options;
   }
 
-  struct pressio_options get_documentation_impl() const override
-  {
-    struct pressio_options options;
-    set(options, "pressio:description", R"()");
+  pressio_options get_documentation_impl() const override {
+    pressio_options options;
+    set(options, "pressio:description", "EIP GPU compression for single-precision data using the public EIP C API");
+    set(options, "pressio:cuda_stream", "Pointer to borrowed cudaStream_t. Device output is asynchronous; caller must synchronize before host/cross-stream access and keep inputs, outputs, stream and compressor alive until completion. Without this option, a private stream is reused.");
     return options;
   }
 
-
-  int set_options_impl(struct pressio_options const& options) override
-  {
-    get(options, "pressio:abs", &bound);
+  int set_options_impl(pressio_options const& options) override {
+    double candidate = bound;
+    get(options, "pressio:abs", &candidate);
+    if(!std::isfinite(candidate) || candidate <= 0)
+      return set_error(1, "error bound must be finite and positive");
+    bound = candidate;
+    void* value = nullptr;
+    if(get(options, "pressio:cuda_stream", &value) == pressio_options_key_set) {
+      if(!value) return set_error(1, "pressio:cuda_stream requires a pointer to cudaStream_t");
+      if(!*static_cast<cudaStream_t*>(value)) return set_error(1, "EIP requires a non-default CUDA stream");
+      cached = cache{};
+      if(int rc = check_cuda(stream.reset(*static_cast<cudaStream_t*>(value)))) return rc;
+    }
     return 0;
   }
 
-
-  int compress_impl(const pressio_data* real_input,
-                    struct pressio_data* output) override
-  {
-    if(real_input->dtype() != pressio_float_dtype) return set_error(1, "unsupported type");
-    auto input = domain_manager().make_readable(domain_plugins().build("cudamalloc"), *real_input);
-
-    auto i_dims = input.normalized_dims(3,1);
-    if(!std::equal(i_dims.begin(), i_dims.end(), dims.begin())) {
-        eip = std::make_unique<Buf>(i_dims[0], i_dims[1], i_dims[2], false /* will revise in the future*/, &toggle_eip);
+  int compress_impl(const pressio_data* real_input, pressio_data* output) override {
+    try {
+      if(real_input->dtype() != pressio_float_dtype) return set_error(1, "EIP supports only float data");
+      if(real_input->num_elements() == 0) return set_error(1, "empty input");
+      auto dims = real_input->normalized_dims(3, 1);
+      for(auto dim : dims)
+        if(dim > std::numeric_limits<uint32_t>::max()) return set_error(1, "EIP dimension exceeds uint32_t");
+      if(int rc = prepare_cache()) return rc;
+      auto input = domain_manager().make_readable(cuda_domain(stream.get()), *real_input);
+      if(!cached.encoder || cached.dims != dims) {
+        cached.encoder.reset(eip_compress_init_float(dims[0], dims[1], dims[2], EIP_TILE_1Ki, stream.get()));
+        cached.dims = dims;
+      }
+      auto& comp = cached.encoder;
+      if(!comp) return check_eip(eip_last_error(), "eip_compress_init_float");
+      if(int rc = check_eip(eip_compress_reset(comp.get()), "eip_compress_reset")) {
+        comp.reset();
+        return rc;
+      }
+      eip_header header{};
+      void* archive = nullptr;
+      size_t bytes = 0;
+      if(int rc = check_eip(eip_compress_process_float(comp.get(), bound,
+          static_cast<float*>(input.data()), input.num_elements(), std::numeric_limits<size_t>::max(),
+          &header, &archive, &bytes), "eip_compress_process_float")) return rc;
+      // The archive belongs to comp. Copy it before the next reset/reuse.
+      *output = pressio_data::owning(pressio_byte_dtype, {bytes});
+      return check_cuda(domains::cuda_copy_status(output->data(), archive, bytes, cudaMemcpyDeviceToHost, stream.get()));
+    } catch(std::exception const& ex) {
+      cached.encoder.reset();
+      return set_error(1, ex.what());
     }
-
-    cudaStream_t stream;
-    cudaStreamCreate(&stream);
-
-    GPU_EIP_comp_r128::kernel(
-          (float*)input.data(), input.num_elements(), (void*)eip->outlier(), bound, eip->pbk_books(),
-          eip->pbk_book_IDs(), eip->pbk_bitstream(), eip->pbk_bits(),
-          eip->pbk_entries(), eip->pbk_loc(), eip->pbk_break(), stream);
-
-    auto endloc = eip->pbk_encoding_endloc(); // contains a d2h copy of one size_t
-    auto brlen = eip->host_get_pbk_break_num();
-    auto splen = eip->host_get_unpredictable_num();
-
-    // right now, the errno is arbirarily defined.
-    std::stringstream ss;
-    if (brlen >= eip->pbk_break_num_max() - 1) {
-      ss << "[psz::warning::pbk_run::EIP] max allowed enc-breaking ("
-           << eip->pbk_break_num_max() << ") exceeded";
-      return set_error(1, ss.str());
-    }
-    if (splen >= eip->unpredictable_num_max() - 1) {
-      ss << "[psz::warning::pbk_run::EIP] max allowed unpredictable ("
-           << eip->outlier_ratio() << " * input-len) exceeded";
-      return set_error(1, ss.str());
-    }
-
-    *output = pressio_data::join({
-            pressio_data(std::make_tuple(endloc, brlen, splen)),
-            pressio_data::nonowning(pressio_dtype_from_type<std::decay_t<decltype(*eip->pbk_book_IDs())>>(), eip->pbk_book_IDs(), {eip->num_chunk()}, "cudamalloc"),
-            pressio_data::nonowning(pressio_dtype_from_type<std::decay_t<decltype(*eip->pbk_entries())>>(), eip->pbk_entries(), {eip->num_chunk()}, "cudamalloc"),
-            pressio_data::nonowning(pressio_dtype_from_type<std::decay_t<decltype(*eip->pbk_bits())>>(), eip->pbk_bits(), {eip->num_chunk()}, "cudamalloc"),
-            pressio_data::nonowning(pressio_dtype_from_type<std::decay_t<decltype(*eip->pbk_bitstream())>>(), eip->pbk_bitstream(), {endloc}, "cudamalloc"),
-            pressio_data::nonowning(pressio_dtype_from_type<std::decay_t<decltype(*eip->pbk_break_val())>>(), eip->pbk_break_val(), {brlen}, "cudamalloc"),
-            pressio_data::nonowning(pressio_dtype_from_type<std::decay_t<decltype(*eip->pbk_break_idx())>>(), eip->pbk_break_idx(), {brlen}, "cudamalloc"),
-            pressio_data::nonowning(pressio_dtype_from_type<std::decay_t<decltype(*eip->unpredictable_val())>>(), eip->unpredictable_val(), {splen}, "cudamalloc"),
-            pressio_data::nonowning(pressio_dtype_from_type<std::decay_t<decltype(*eip->unpredictable_idx())>>(), eip->unpredictable_idx(), {splen}, "cudamalloc"),
-            });
-
-
-    return 0;
   }
 
-  int decompress_impl(const pressio_data* real_input,
-                      struct pressio_data* output) override
-  {
-    auto input = domain_manager().make_readable(domain_plugins().build("cudamalloc"), *real_input);
-
-    auto i_dims = output->normalized_dims(3,1);
-    if(!std::equal(i_dims.begin(), i_dims.end(), dims.begin())) {
-        eip = std::make_unique<Buf>(i_dims[0], i_dims[1], i_dims[2], false /* will revise in the future*/, &toggle_eip);
+  int decompress_impl(const pressio_data* real_input, pressio_data* output) override {
+    try {
+      if(int rc = check_cuda(pending_inputs.reap())) return rc;
+      if(output->dtype() != pressio_float_dtype) return set_error(1, "EIP supports only float data");
+      if(real_input->size_in_bytes() < sizeof(eip_header)) return set_error(1, "truncated EIP header");
+      // Stage only the header on the host, not the entire device archive.
+      if(int rc = prepare_cache()) return rc;
+      auto header_view = pressio_data::nonowning(pressio_byte_dtype, real_input->data(),
+          {sizeof(eip_header)}, real_input->domain()->domain_id());
+      header_view.domain()->set_options({{"pressio:cuda_stream", std::any(stream.get())}});
+      auto header_input = domain_manager().make_readable(domain_plugins().build("malloc"), header_view);
+      eip_header header{};
+      memcpy(&header, header_input.data(), sizeof(header));
+      auto dims = output->normalized_dims(3, 1);
+      if(header.dtype != F4 || header.len.x != dims[0] || header.len.y != dims[1] || header.len.z != dims[2])
+        return set_error(1, "output type or dimensions do not match EIP archive");
+      if(header.entry[EIPHEADER_END] > real_input->size_in_bytes() || header.entry[EIPHEADER_END] < sizeof(header))
+        return set_error(1, "invalid EIP archive size");
+      // Reset does not update the header retained by EIP. Even a new error
+      // bound or compressed length requires a new decoder with this C API.
+      if(!cached.decoder || memcmp(&cached.header, &header, sizeof(header)) != 0) {
+        cached.decoder.reset(eip_decompress_init_float(&header, stream.get()));
+        cached.header = header;
+      }
+      auto& comp = cached.decoder;
+      if(!comp) return check_eip(eip_last_error(), "eip_decompress_init_float");
+      if(int rc = check_eip(eip_decompress_reset(comp.get()), "eip_decompress_reset")) {
+        comp.reset();
+        return rc;
+      }
+      auto gpu_input = domain_manager().make_readable(cuda_domain(stream.get()), *real_input);
+      *output = domain_manager().make_writeable(cuda_domain(stream.get()), std::move(*output));
+      int status = eip_decompress_process_float(comp.get(), gpu_input.data(),
+          gpu_input.size_in_bytes(), static_cast<float*>(output->data()));
+      if(int rc = check_cuda(pending_inputs.retain(std::move(gpu_input), stream.get()))) return rc;
+      output->domain()->set_options({{"pressio:cuda_stream", std::any(stream.get())}});
+      if(int rc = check_eip(status, "eip_decompress_process_float")) return rc;
+      return 0;
+    } catch(std::exception const& ex) {
+      cached.decoder.reset();
+      return set_error(1, ex.what());
     }
-
-
-    std::vector<pressio_data> restore{
-            pressio_data(),
-            pressio_data::type_domain(pressio_dtype_from_type<std::decay_t<decltype(*eip->pbk_book_IDs())>>(),  domain_plugins().build("cudamalloc")),
-            pressio_data::type_domain(pressio_dtype_from_type<std::decay_t<decltype(*eip->pbk_entries())>>(), domain_plugins().build( "cudamalloc")),
-            pressio_data::type_domain(pressio_dtype_from_type<std::decay_t<decltype(*eip->pbk_bits())>>(), domain_plugins().build( "cudamalloc")),
-            pressio_data::type_domain(pressio_dtype_from_type<std::decay_t<decltype(*eip->pbk_bitstream())>>(),  domain_plugins().build( "cudamalloc")),
-            pressio_data::type_domain(pressio_dtype_from_type<std::decay_t<decltype(*eip->pbk_break_val())>>(),  domain_plugins().build( "cudamalloc")),
-            pressio_data::type_domain(pressio_dtype_from_type<std::decay_t<decltype(*eip->pbk_break_idx())>>(),  domain_plugins().build( "cudamalloc")),
-            pressio_data::type_domain(pressio_dtype_from_type<std::decay_t<decltype(*eip->unpredictable_val())>>(), domain_plugins().build( "cudamalloc")),
-            pressio_data::type_domain(pressio_dtype_from_type<std::decay_t<decltype(*eip->unpredictable_idx())>>(), domain_plugins().build( "cudamalloc")),
-    };
-    pressio_data::split(input, restore);
-    auto metadata = std::move(restore.at(0));
-    auto book_ids = std::move(restore.at(1));
-    auto entries = std::move(restore.at(2));
-    auto bits = std::move(restore.at(3));
-    auto bitstream = std::move(restore.at(4));
-    auto break_val = std::move(restore.at(5));
-    auto break_idx = std::move(restore.at(6));
-    auto unpred_val = std::move(restore.at(7));
-    auto unpred_idx = std::move(restore.at(8));
-    *output = domain_manager().make_writeable(domain_plugins().build("cudamalloc"), std::move(*output));
-
-    // The following variables are from the compression archive:
-    // len (the original #elements), splen, brlen)
-
-    // Also, assume mem_eip buffer is reused.
-
-    size_t splen, brlen, endloc;
-    std::tie(endloc, brlen, splen) = restore.at(0).to_tuple<std::tuple<size_t, size_t, size_t>>();
-    
-
-    cudaStream_t stream;
-    cudaStreamCreate(&stream);
-    if (splen)
-      psz::spv_scatter_naive<CUDA, T, M>(
-          (T*)unpred_val.data(), (uint32_t*)unpred_idx.data(), splen, (float*)output->data(),
-          nullptr, stream);
-    cudaStreamSynchronize(stream);
-
-    size_t len = output->num_elements();
-    pressio_data ectrl_eip(pressio_data::owning(pressio_dtype_from_type<E>(), {len}));
-    phf::cuhip::modules<E, Hf>::CPU_pbk_coarse_decode(                                            
-      (uint32_t*)bitstream.data(), endloc, eip->pbk_revbooks_h(), eip->PBK_RVBK_BYTES(), 
-      (uint8_t*)book_ids.data(), (uint16_t*)bits.data(), (uint32_t*)entries.data(),               
-      (E*)ectrl_eip.data(), len);
-
-    // request an h2d copy: use host buffer for Huffman decoding
-    ectrl_eip = domain_manager().make_readable(domain_plugins().build("cudamalloc"), std::move(ectrl_eip));
-
-    // Then fix the breakings during parallel encoding
-    if (brlen)
-      psz::spv_scatter_naive<CUDA, E, M>(
-          (uint16_t*)break_val.data(), (uint32_t*)break_idx.data(), brlen, (uint16_t*)ectrl_eip.data(), nullptr,
-          stream);
-    cudaStreamSynchronize(stream);
-
-    auto d_space = (T*)output->data(), d_xdata = (T*)output->data();  // aliases
-
-    std::array<size_t, 3> len3_std;
-    GPU_xlrz_ref<T>::kernel(eip->ectrl(), d_space, d_xdata, len3_std, bound, Radius, stream);
-    cudaStreamSynchronize(stream);
-
-
-
-    return 0;
   }
 
   int major_version() const override { return 0; }
   int minor_version() const override { return 0; }
-  int patch_version() const override { return 1; }
-  const char* version() const override { return "0.0.1"; }
+  int patch_version() const override { return 2; }
+  const char* version() const override { return "0.0.2"; }
   const char* prefix() const override { return "eip"; }
-
-  pressio_options get_metrics_results_impl() const override {
-    return {};
-  }
-
-  std::shared_ptr<libpressio_compressor_plugin> clone() override
-  {
+  pressio_options get_metrics_results_impl() const override { return {}; }
+  std::shared_ptr<libpressio_compressor_plugin> clone() override {
     return compat::make_unique<eip_compressor_plugin>(*this);
   }
 
+private:
+  double bound = 1e-4;
 };
 
 pressio_register registration(compressor_plugins(), "eip", []() {
@@ -242,4 +200,3 @@ pressio_register registration(compressor_plugins(), "eip", []() {
 });
 
 } } }
-

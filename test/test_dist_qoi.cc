@@ -66,7 +66,7 @@ protected:
 
   void expect_absent(std::initializer_list<const char*> keys) {
     for (auto key : keys) {
-      EXPECT_FALSE(results.get(key).has_value()) << key;
+      EXPECT_NE(results.key_status(key), pressio_options_key_set) << key;
     }
   }
 

@@ -53,6 +53,11 @@ if(LIBPRESSIO_HAS_CUDA)
     target_link_libraries(test_domain PRIVATE CUDA::cudart)
 endif()
 
+if(LIBPRESSIO_HAS_CUSZ OR LIBPRESSIO_HAS_EIP)
+  add_gtest(test_cusz_eip.cc)
+  target_link_libraries(test_cusz_eip PRIVATE CUDA::cudart)
+endif()
+
 add_executable(test_compressor_integration ./test_compressor_integration.cc mpi_test_main.cc)
 target_link_libraries(test_compressor_integration PRIVATE libpressio GTest::gtest GTest::gmock ${CMAKE_DL_LIBS})
 if(LIBPRESSIO_HAS_MPI)

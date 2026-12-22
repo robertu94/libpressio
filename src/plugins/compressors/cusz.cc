@@ -1,19 +1,22 @@
 #define PSZ_USE_CUDA 1
 
 #include <set>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <type_traits>
 #include "std_compat/memory.h"
 #include "libpressio_ext/cpp/compressor.h"
 #include "libpressio_ext/cpp/data.h"
 #include "libpressio_ext/cpp/options.h"
 #include "libpressio_ext/cpp/pressio.h"
 #include "libpressio_ext/cpp/domain_manager.h"
-#include <cusz/cusz.h>
-#include <cusz/context.h>
+#include <cusz.h>
 #include <cusz/type.h>
 #include <cuda_runtime.h>
 #include <cuda.h>
 #include <cusz/cusz_version.h>
-#include <cusz/utils/viewer.hh>
+#include "../cuda_helpers.h"
 
 namespace libpressio { namespace compressors { namespace cusz_ns {
 
@@ -23,9 +26,6 @@ namespace libpressio { namespace compressors { namespace cusz_ns {
     };
     const std::map<std::string, decltype(NVGPU)> devices {
         {"cuda",NVGPU},
-            {"amd",AMDGPU},
-            {"intel",INTELGPU},
-            {"cpu",CPU},
     };
     const std::map<std::string, decltype(Abs)> cuszmode {
         {"abs", Abs},
@@ -33,37 +33,46 @@ namespace libpressio { namespace compressors { namespace cusz_ns {
     };
     const std::map<std::string, decltype(Lorenzo)> predictors {
         {"lorenzo", Lorenzo},
-            {"spline", Spline},
+            {"spline", SplineY25},
+            {"spline_y24", SplineY24},
+            {"lorenzo_zigzag", LorenzoZigZag},
     };
 
     struct stream_helper {
         stream_helper() {
-            cudaStreamCreate(&stream);
+            status = cudaStreamCreate(&stream);
         }
         ~stream_helper() {
             if(cleanup) {
                 cudaStreamDestroy(stream);
             }
         }
-        stream_helper(stream_helper&) {
-            cudaStreamCreate(&stream);
+        stream_helper(stream_helper const& rhs): cleanup(rhs.cleanup) {
+            if(cleanup) status = cudaStreamCreate(&stream);
+            else stream = rhs.stream;
         }
-        stream_helper& operator=(stream_helper& rhs) {
+        stream_helper& operator=(stream_helper const& rhs) {
             if(this == &rhs) return *this;
+            if(cleanup) cudaStreamDestroy(stream);
             cudaStreamCreate(&stream);
+            cleanup = true;
             return *this;
         }
         stream_helper& operator=(stream_helper&& rhs) {
             if(this == &rhs) return *this;
+            if(cleanup) cudaStreamDestroy(stream);
+            cleanup = rhs.cleanup;
             rhs.cleanup=false;
             stream = rhs.stream;
             return *this;
         }
         void reset(cudaStream_t& new_stream) {
-            cudaStreamDestroy(stream);
+            if(stream == new_stream) return;
+            if(cleanup) cudaStreamDestroy(stream);
             stream = new_stream;
+            cleanup = false; // The caller owns an explicitly supplied stream.
         }
-        stream_helper(stream_helper&& rhs): stream(rhs.stream) {
+        stream_helper(stream_helper&& rhs): stream(rhs.stream), cleanup(rhs.cleanup) {
             rhs.cleanup=false;
         }
         cudaStream_t& operator* (){
@@ -72,7 +81,8 @@ namespace libpressio { namespace compressors { namespace cusz_ns {
         cudaStream_t* get() const {
             return const_cast<cudaStream_t*>(&stream);
         }
-        cudaStream_t stream;
+        cudaStream_t stream = nullptr;
+        cudaError_t status = cudaSuccess;
         bool cleanup = true;
     };
 
@@ -86,6 +96,21 @@ std::vector<std::string> to_keys(std::map<std::string, T> const& map) {
 }
 
 class cusz_compressor_plugin : public libpressio_compressor_plugin {
+  using context = std::unique_ptr<psz_ctx, decltype(&psz_free)>;
+  struct cache {
+    context encoder{nullptr, psz_free}, decoder{nullptr, psz_free};
+    std::vector<size_t> dims;
+    psz_dtype dtype = F4;
+    psz_header header{};
+    int device = -1;
+    cudaStream_t stream = nullptr;
+    cache() = default;
+    cache(cache const&) {} // Clones must not share mutable GPU state.
+    cache& operator=(cache const&) {
+      encoder.reset(); decoder.reset(); dims.clear(); device = -1; stream = nullptr;
+      return *this;
+    }
+  };
 public:
   struct pressio_options get_options_impl() const override
   {
@@ -150,8 +175,8 @@ public:
     set(options, "cusz:max_outlier_percent", "max outlier percent");
     set(options, "cusz:device", "execucution device");
     set(options, "cusz:predictor", "predictor style");
-    set(options, "cusz:cuda_stream", "which cudaStream_t to use");
-    set(options, "pressio:cuda_stream", "which cudaStream_t to use");
+    set(options, "cusz:cuda_stream", "Pointer to borrowed cudaStream_t. Caller must keep device buffers, compressor and stream alive until completion and synchronize before host/cross-stream access.");
+    set(options, "pressio:cuda_stream", "Pointer to borrowed cudaStream_t. Caller must keep device buffers, compressor and stream alive until completion and synchronize before host/cross-stream access.");
     return options;
   }
 
@@ -176,10 +201,12 @@ public:
     // arbitrary stream
     void* void_stream;
     if(get(options, "pressio:cuda_stream", &void_stream) == pressio_options_key_set) {
+        if(!void_stream) return set_error(1, "pressio:cuda_stream requires a pointer to cudaStream_t");
         cudaStream_t* cuda_stream = static_cast<cudaStream_t*>(void_stream);
         stream.reset(*cuda_stream);
     }
     if(get(options, "cusz:cuda_stream", &void_stream) == pressio_options_key_set) {
+        if(!void_stream) return set_error(1, "cusz:cuda_stream requires a pointer to cudaStream_t");
         cudaStream_t* cuda_stream = static_cast<cudaStream_t*>(void_stream);
         stream.reset(*cuda_stream);
     }
@@ -199,6 +226,7 @@ public:
           return set_error(1, "unsupported dtype");
       }
     } catch (std::exception const&ex) {
+      cached.encoder.reset();
       return set_error(2, ex.what());
     }
   }
@@ -216,11 +244,12 @@ public:
           return set_error(1, "unsupported dtype");
       }
     } catch (std::exception const&ex) {
+      cached.decoder.reset();
       return set_error(2, ex.what());
     }
   }
 
-  psz_predtype to_cusz_predictor_type(std::string const& s) {
+  psz_predictor to_cusz_predictor_type(std::string const& s) {
       try {
         return predictors.at(s);
       } catch(std::out_of_range const& ex) {
@@ -288,53 +317,108 @@ public:
 
   template<class T>
   int compress_typed(pressio_data const* real_input, pressio_data* output) {
-
-
-    pressio_data input = domain_manager().make_readable(domain_plugins().build("cudamalloc"), *real_input);
-    auto const dims = input.normalized_dims(4, 1);
+    if(real_input->num_elements() == 0) return set_error(1, "empty input");
+    if(!std::isfinite(err_bnd) || err_bnd <= 0) return set_error(1, "error bound must be finite and positive");
+    if(device != "cuda") return set_error(1, "only the cuda device is supported");
+    if(radius != 512 || booklen != 0 || coarse_pardeg != 0 || max_outlier_percent != 10.0f)
+      return set_error(1, "this cuSZ API does not support custom radius, booklen, coarse_pardeg, or max_outlier_percent");
+    to_cuszmode(eb_mode); // Validate before allocating a context.
+    pressio_data input = domain_manager().make_readable(cuda_domain(*stream.get()), *real_input);
+    auto const dims = input.normalized_dims(3, 1);
     T* d_uncomp = (T*)input.data();
 
-    psz_header header;
+    psz_header header{};
     psz_len3 uncomp_len = psz_len3{dims[0], dims[1], dims[2]};
-    psz_compressor* comp = psz_create(to_cuszdtype(input.dtype()), uncomp_len, to_cusz_predictor_type(predictor),
-        radius, Huffman); // codectype Huffman is hardcoded. (v0.10rc)
-    uint8_t* ptr_compressed;
-    size_t compressed_len;
-    void* ignored = nullptr;
-    psz_compress(
-        comp, d_uncomp, uncomp_len, err_bnd, to_cuszmode(eb_mode), 
-        &ptr_compressed, &compressed_len, &header, ignored, *stream.get());
-
-    *output = pressio_data::move(pressio_byte_dtype, ptr_compressed, {compressed_len}, domain_plugins().build("cudamalloc"));
-    *output = domain_manager().make_readable(domain_plugins().build("malloc"), std::move(*output));
-    memcpy(output->data(), &header, sizeof(psz_header));
-
-    //call when we are done
-    psz_release(comp);
+    auto pred = to_cusz_predictor_type(predictor);
+    psz_ppl pipeline{pred, HistGeneric, HF_r2, CodecNull};
+    if(pred == LorenzoZigZag) pipeline = psz_ppl{pred, HistNull, FZG, CodecNull};
+    lp_check_cuda_error(prepare_cache());
+    if(!cached.encoder || cached.dims != dims || cached.dtype != to_cuszdtype(input.dtype())) {
+      cached.encoder.reset(psz_compress_init(to_cuszdtype(input.dtype()), uncomp_len, *stream.get()));
+      cached.dims = dims;
+      cached.dtype = to_cuszdtype(input.dtype());
+      lp_check_cuda_error(cuda_order_context_initialization(*stream.get()));
+    }
+    auto& comp = cached.encoder;
+    if(!comp) return set_error(1, psz_error_string(psz_last_error()));
+    int reset_status = psz_compress_reset(comp.get());
+    if(reset_status != PSZ_SUCCESS) {
+      comp.reset();
+      return set_error(reset_status, psz_error_string(reset_status));
+    }
+    double abs_bound = err_bnd;
+    if(eb_mode == "rel") {
+      psz_data_summary summary;
+      if constexpr(std::is_same<T, float>::value)
+        summary = psz_compress_extrema_float(comp.get(), d_uncomp);
+      else
+        summary = psz_compress_extrema_double(comp.get(), d_uncomp);
+      if(psz_last_error() != PSZ_SUCCESS) return set_error(1, psz_error_string(psz_last_error()));
+      abs_bound *= summary.rng;
+      // A constant field still needs a positive quantization step.
+      if(summary.rng == 0) abs_bound = err_bnd;
+    }
+    int status;
+    if constexpr(std::is_same<T, float>::value)
+      status = psz_compress_process_float(comp.get(), pipeline, abs_bound, d_uncomp);
+    else
+      status = psz_compress_process_double(comp.get(), pipeline, abs_bound, d_uncomp);
+    if(status != PSZ_SUCCESS) return set_error(status, psz_error_string(status));
+    uint8_t* ptr_compressed = nullptr;
+    size_t compressed_len = 0;
+    status = psz_compress_archive(comp.get(), &header, &ptr_compressed, &compressed_len);
+    if(status != PSZ_SUCCESS) return set_error(status, psz_error_string(status));
+    // The archive is context-owned: copy it, never adopt or free its pointer.
+    *output = pressio_data::owning(pressio_byte_dtype, {compressed_len});
+    lp_check_cuda_error(domains::cuda_copy_status(output->data(), ptr_compressed, compressed_len, cudaMemcpyDeviceToHost, *stream.get()));
 
     return 0;
   }
 
   template<class T>
   int decompress_typed(pressio_data const* real_input, pressio_data* output) {
-    auto const dims = output->normalized_dims(3, 1);
-    *output  = domain_manager().make_writeable(domain_plugins().build("cudamalloc"), std::move(*output));
+    lp_check_cuda_error(pending_inputs.reap());
+    auto archive_view = pressio_data::nonowning(*real_input);
+    archive_view.domain()->set_options({{"pressio:cuda_stream", std::any(*stream.get())}});
+    pressio_data cpu_input = domain_manager().make_readable(domain_plugins().build("malloc"), archive_view);
+    if(cpu_input.size_in_bytes() < sizeof(psz_header)) return set_error(1, "truncated cuSZ header");
+    psz_header header{};
+    memcpy(&header, cpu_input.data(), sizeof(header));
+    auto comp_len = pszheader_compressed_bytes(&header);
+    auto dims = output->normalized_dims(3, 1);
+    if(header.dtype != to_cuszdtype(output->dtype()) || header.len.x != dims[0] ||
+        header.len.y != dims[1] || header.len.z != dims[2])
+      return set_error(1, "output type or dimensions do not match cuSZ archive");
+    if(comp_len < sizeof(header) || comp_len > cpu_input.size_in_bytes())
+      return set_error(1, "invalid cuSZ archive size");
+    *output = domain_manager().make_writeable(cuda_domain(*stream.get()), std::move(*output));
     T* d_decomp = static_cast<T*>(output->data());
-
-    pressio_data cpu_input = domain_manager().make_readable(domain_plugins().build("malloc"), *real_input);
-    psz_header* header = (psz_header*)cpu_input.data();
-    auto comp_len = pszheader_filesize(header);
-
-    psz_len3 decomp_len = psz_len3{dims[0], dims[1], dims[2]};  // x, y, z
-                                                                //
-    pressio_data gpu_input = domain_manager().make_readable(domain_plugins().build("cudamalloc"), *real_input);
+    pressio_data gpu_input = domain_manager().make_readable(cuda_domain(*stream.get()), *real_input);
     uint8_t* ptr_compressed = (uint8_t*)gpu_input.data();
 
-    void* ignored = nullptr;
-    psz_compressor* comp = psz_create_from_header(header);
-    psz_decompress(comp, ptr_compressed, comp_len, d_decomp, decomp_len, ignored, *stream.get());
-
-    psz_release(comp);
+    lp_check_cuda_error(prepare_cache());
+    // The public reset API leaves the context's header unchanged. Reuse only
+    // when every header field (including bounds, lengths and pipeline) matches.
+    if(!cached.decoder || memcmp(&cached.header, &header, sizeof(header)) != 0) {
+      cached.decoder.reset(psz_decompress_init(&header, *stream.get()));
+      memcpy(&cached.header, &header, sizeof(header));
+      lp_check_cuda_error(cuda_order_context_initialization(*stream.get()));
+    }
+    auto& comp = cached.decoder;
+    if(!comp) return set_error(1, psz_error_string(psz_last_error()));
+    int reset_status = psz_decompress_reset(comp.get());
+    if(reset_status != PSZ_SUCCESS) {
+      comp.reset();
+      return set_error(reset_status, psz_error_string(reset_status));
+    }
+    int status;
+    if constexpr(std::is_same<T, float>::value)
+      status = psz_decompress_process_float(comp.get(), ptr_compressed, comp_len, d_decomp);
+    else
+      status = psz_decompress_process_double(comp.get(), ptr_compressed, comp_len, d_decomp);
+    lp_check_cuda_error(pending_inputs.retain(std::move(gpu_input), *stream.get()));
+    output->domain()->set_options({{"pressio:cuda_stream", std::any(*stream.get())}});
+    if(status != PSZ_SUCCESS) return set_error(status, psz_error_string(status));
     return 0;
   }
 
@@ -356,6 +440,22 @@ public:
   }
 
   stream_helper stream; 
+  // Destroy contexts before their stream (reverse member destruction order).
+  cache cached;
+  cuda_pending_inputs pending_inputs;
+
+  cudaError_t prepare_cache() {
+    if(stream.status != cudaSuccess) return stream.status;
+    int device;
+    auto status = cudaGetDevice(&device);
+    if(status != cudaSuccess) return status;
+    if(cached.device != device || cached.stream != *stream.get()) {
+      cached = cache{};
+      cached.device = device;
+      cached.stream = *stream.get();
+    }
+    return cudaSuccess;
+  }
 
   double err_bnd = 1e-5;
   std::string eb_mode = "abs";

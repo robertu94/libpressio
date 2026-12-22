@@ -416,7 +416,10 @@ pressio_data pressio_data::nonowning(const pressio_dtype dtype, void* data, std:
     return pressio_data::nonowning(dtype, data, std::vector<size_t>(dimensions, dimensions+num_dimensions), domain_id);
   }
 pressio_data pressio_data::nonowning(pressio_data const& src) {
-    return pressio_data::nonowning(src.dtype(),src.data(), src.dimensions(), src.domain()->domain_id());
+    auto view = pressio_data::nonowning(src.dtype(),src.data(), src.dimensions(), src.domain()->domain_id());
+    // A view retains transfer settings as well as memory accessibility.
+    view.domain()->set_options(src.domain()->get_options());
+    return view;
 }
 
 pressio_data pressio_data::copy(const enum pressio_dtype dtype, const void* src, std::vector<size_t> const& dimensions, std::string const& domain_id) {
