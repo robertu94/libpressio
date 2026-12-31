@@ -137,6 +137,18 @@ if(@LIBPRESSIO_HAS_CUSZP@)
   find_package(cuSZp REQUIRED)
 endif()
 
+if(@LIBPRESSIO_HAS_SZGPU@)
+  find_package(szgpu REQUIRED)
+endif()
+
+if(@LIBPRESSIO_HAS_MSz@)
+  find_dependency(MSz)
+endif()
+
+if(@LIBPRESSIO_HAS_FZGPUMODULES@)
+  find_dependency(FZGPUModules 2.0.1)
+endif()
+
 if(@LIBPRESSIO_HAS_FPZIP@)
   find_package(fpzip)
 endif()

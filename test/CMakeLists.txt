@@ -31,6 +31,12 @@ add_subdirectory(${CMAKE_CURRENT_BINARY_DIR}/googletest-src
 else()
     message(INFO "Google Test Found!")
 endif()
+# Installed GoogleTest exports namespaced targets; the bundled fallback uses bare names.
+foreach(component gtest gtest_main gmock)
+  if(TARGET GTest::${component} AND NOT TARGET ${component})
+    add_library(${component} ALIAS GTest::${component})
+  endif()
+endforeach()
 include(GoogleTest)
 
 function(add_gtest)
@@ -58,7 +64,19 @@ if(LIBPRESSIO_HAS_CUSZ OR LIBPRESSIO_HAS_EIP)
   target_link_libraries(test_cusz_eip PRIVATE CUDA::cudart)
 endif()
 
-add_executable(test_compressor_integration ./test_compressor_integration.cc mpi_test_main.cc)
+if(LIBPRESSIO_HAS_SZGPU)
+  add_gtest(test_szgpu_plugin.cc)
+  target_link_libraries(test_szgpu_plugin PRIVATE szgpu::szgpu)
+endif()
+
+add_executable(test_compressor_integration
+  test_compressor_integration.cc
+  test_dataset_generators.cc
+  mpi_test_main.cc
+  datasets/isabel.cc
+  datasets/nyx_100kb.cc
+  datasets/miranda.cc
+)
 target_link_libraries(test_compressor_integration PRIVATE libpressio GTest::gtest GTest::gmock ${CMAKE_DL_LIBS})
 if(LIBPRESSIO_HAS_MPI)
   target_link_libraries(test_compressor_integration PRIVATE MPI::MPI_CXX)
@@ -170,4 +188,34 @@ endif()
 if(LIBPRESSIO_HAS_SZ AND LIBPRESSIO_HAS_FPZIP AND LIBPRESSIO_BUILD_MODE STREQUAL "FULL")
   add_executable(test_roibin test_roibin.cc)
   target_link_libraries(test_roibin libpressio)
+endif()
+
+if(LIBPRESSIO_HAS_MSz)
+  add_gtest(test_msz.cc)
+  target_link_libraries(test_msz PRIVATE MSz::MSz)
+endif()
+
+if(LIBPRESSIO_HAS_FZGPUMODULES)
+  add_executable(test_fzgm test_fzgm.cc)
+  target_link_libraries(test_fzgm PRIVATE libpressio GTest::gtest_main)
+  gtest_discover_tests(test_fzgm)
+
+  if(BUILD_PYTHON_WRAPPER)
+    find_package(Python3)
+    add_test(test_fzgm_python_wrapper
+      ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test_fzgm_python.py
+      ${CMAKE_BINARY_DIR}/tools/swig
+    )
+    add_test(test_fzgm_config_python
+      ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test_fzgm_config_python.py
+      ${CMAKE_BINARY_DIR}/tools/swig
+    )
+    add_test(test_fzgm_archive_python
+      ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test_fzgm_archive_python.py
+      ${CMAKE_BINARY_DIR}/tools/swig
+    )
+  endif()
 endif()

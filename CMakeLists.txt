@@ -84,6 +84,8 @@ add_library(libpressio
   ./src/pressio_options_iter.cc
   ./src/pressio_highlevel.cc
   ./src/external_parse.cc
+  ./src/timer.cc
+  ./src/timer.h
   ./src/iless.cc
 
   ./src/plugins/domains/base.cc
@@ -117,7 +119,7 @@ add_library(libpressio
   include/pressio_option.h
   include/pressio_options.h
   include/pressio_options_iter.h
-  
+
   #private headers
   src/external_parse.h
   src/multi_dimensional_iterator.h
@@ -423,6 +425,18 @@ if(LIBPRESSIO_HAS_EIP)
   target_link_libraries(libpressio PRIVATE CUSZ::cusz CUDA::cuda_driver CUDA::cudart)
 endif()
 
+option(LIBPRESSIO_HAS_FZGPUMODULES "build the fzgpumodules plugin" OFF)
+if(LIBPRESSIO_HAS_FZGPUMODULES)
+  set(LIBPRESSIO_HAS_CUDA ON CACHE BOOL "Required by fzgpumodules" FORCE)
+  enable_language(CUDA)
+  find_package(CUDAToolkit REQUIRED)
+  find_package(FZGPUModules 2.0.1 REQUIRED)
+  set(LIBPRESSIO_COMPRESSORS "${LIBPRESSIO_COMPRESSORS} fzgpumodules")
+  libpressio_plugin_file(/compressors/fzgpumodules/fzgpumodules.cc)
+  target_link_libraries(libpressio PRIVATE FZGMOD::fzgmod)
+  target_link_libraries(libpressio PUBLIC CUDA::cudart)
+endif()
+
 option(LIBPRESSIO_HAS_SZ3 "build the SZ3 plugin" OFF)
 if(LIBPRESSIO_HAS_SZ3)
   set(LIBPRESSIO_COMPRESSORS "${LIBPRESSIO_COMPRESSORS} sz3")
@@ -617,6 +631,16 @@ if(LIBPRESSIO_HAS_LSCOMP)
   libpressio_plugin_file(/compressors/lscomp.cc)
   target_link_libraries(libpressio PRIVATE cuLSZ::cuLSZ)
 endif()
+option(LIBPRESSIO_HAS_SZGPU "build the SZ-GPU (FSZ) plugin" OFF)
+if(LIBPRESSIO_HAS_SZGPU)
+  if(NOT LIBPRESSIO_HAS_CUDA)
+    message(FATAL_ERROR "LIBPRESSIO_HAS_SZGPU requires LIBPRESSIO_HAS_CUDA=ON")
+  endif()
+  set(LIBPRESSIO_COMPRESSORS "${LIBPRESSIO_COMPRESSORS} szgpu")
+  find_package(szgpu REQUIRED)
+  libpressio_plugin_file(/compressors/szgpu.cc)
+  target_link_libraries(libpressio PRIVATE szgpu::szgpu)
+endif()
 
 option(LIBPRESSIO_HAS_FPZIP "build the fpzip plugin" OFF)
 if(LIBPRESSIO_HAS_FPZIP)
@@ -751,7 +775,15 @@ if(LIBPRESSIO_HAS_GRIB)
   libpressio_plugin_file(io/grib.cc)
 endif()
 
-# static libraries and some system linkers will strip the registration classes 
+option(LIBPRESSIO_HAS_MSz "build support for MSz for feature preservation" OFF)
+if(LIBPRESSIO_HAS_MSz)
+  set(LIBPRESSIO_FEATURES "${LIBPRESSIO_FEATURES} MSz")
+  find_package(MSz REQUIRED)
+  target_link_libraries(libpressio PRIVATE MSz::MSz)
+  libpressio_plugin_file(compressors/msz.cc)
+endif()
+
+# static libraries and some system linkers will strip the registration classes
 # causing nothing to be registered
 add_executable(pressio_register_generator src/pressio_register_generator.cc)
 target_compile_features(pressio_register_generator PRIVATE cxx_std_11)
