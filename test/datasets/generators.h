@@ -3,7 +3,7 @@
 
 // Deterministic float32 approximations, evaluated without runtime files.
 // Coordinates are native voxel indices, with x fastest when filling a volume.
-// Callers must stay inside the documented domains. See README.md for provenance.
+// Callers must stay inside the documented domains. See ../../docs/dataset-approximation-integration.md for details.
 namespace pressio_test_datasets {
 
 // Isabel CLOUDf48: 0 <= x,y < 500; 0 <= z < 100.

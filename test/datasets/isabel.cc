@@ -1,4 +1,4 @@
-// Adapted from tiny.cpp; see README.md.
+// Adapted from tiny.cpp; see ../../docs/dataset-approximation-integration.md.
 #include "generators.h"
 #include <cmath>
 

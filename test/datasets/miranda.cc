@@ -1,4 +1,4 @@
-// Adapted from miranda_100kb.cpp; see README.md.
+// Adapted from miranda_100kb.cpp; see ../../docs/dataset-approximation-integration.md.
 #include "generators.h"
 #include <cmath>
 

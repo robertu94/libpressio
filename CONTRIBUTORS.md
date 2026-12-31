@@ -57,6 +57,7 @@ The following people have contributed code to LibPressio in alphabetical order:
 + Sheng Di
 + Skyler Ruiter
 + Victoriana Malvoso
++ Yuxiao Li
 
 # Acknowledgments
 

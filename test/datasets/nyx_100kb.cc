@@ -1,4 +1,4 @@
-// Adapted from nyx_100kb.cpp; see README.md.
+// Adapted from nyx_100kb.cpp; see ../../docs/dataset-approximation-integration.md.
 #include "generators.h"
 #include <cmath>
 
