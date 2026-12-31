@@ -3,6 +3,8 @@
 #include <libpressio_ext/cpp/libpressio.h>
 #include <libpressio_ext/cpp/libpressio.h>
 #include <libpressio_ext/launch/external_launch.h>
+#include "datasets/generators.h"
+#include <functional>
 
 using namespace libpressio;
 
@@ -60,26 +62,74 @@ std::shared_ptr<const pressio_data> from_function(std::vector<size_t> const& dim
   return std::make_shared<const pressio_data>(std::move(data));
 }
 
-std::map<std::string, std::shared_ptr<const pressio_data>>& data_test_cases() {
-  static std::map<std::string, std::shared_ptr<const pressio_data>> cases{
-    {"1d float", from_function({500}, [](std::vector<size_t> const& i) -> float {
+using data_test_case = std::function<std::shared_ptr<const pressio_data>()>;
+
+template <class Func>
+data_test_case lazy_from_function(std::vector<size_t> const& dims, Func func) {
+  std::shared_ptr<const pressio_data> data;
+  // The cache belongs to this factory, so tests sharing a dataset in the same
+  // process reuse it. Registering or enumerating factories does no generation.
+  return [dims, func, data]() mutable {
+    if(!data) data = from_function(dims, func);
+    return data;
+  };
+}
+
+std::map<std::string, data_test_case> const& data_test_cases() {
+  static const std::map<std::string, data_test_case> cases{
+    {"1d float", lazy_from_function({500}, [](std::vector<size_t> const& i) -> float {
         return float( i[0] + 0.5f ); })},
-    {"1d int", from_function({500}, [](std::vector<size_t> const& i) -> int {
+    {"1d int", lazy_from_function({500}, [](std::vector<size_t> const& i) -> int {
         return int( i[0] ); })},
-    {"2d float", from_function({500,500}, [](std::vector<size_t> const& i) -> float {
+    {"2d float", lazy_from_function({500,500}, [](std::vector<size_t> const& i) -> float {
         return float(i[0] + 500*i[1] ) + 0.5f; })},
-    {"3d float", from_function({62,62,62}, [](std::vector<size_t> const& i) -> float {
+    {"3d float", lazy_from_function({62,62,62}, [](std::vector<size_t> const& i) -> float {
         return float((i[0] - 31 ) + (i[1] - 31) + (i[2] - 31)) + 0.5f; })},
-    {"3d float zeros", from_function({62,62,62}, [](std::vector<size_t> const& i) -> float {
+    {"3d float zeros", lazy_from_function({62,62,62}, [](std::vector<size_t> const& i) -> float {
         return float(0);})},
-    {"2d int", from_function({500,500}, [](std::vector<size_t> const& i) -> int {
+    {"2d int", lazy_from_function({500,500}, [](std::vector<size_t> const& i) -> int {
         return int(i[0] + 500*i[1]); })},
-    {"3d int", from_function({62,62,62}, [](std::vector<size_t> const& i) -> int {
+    {"3d int", lazy_from_function({62,62,62}, [](std::vector<size_t> const& i) -> int {
         return int((i[0] - 31 ) + (i[1] - 31) + (i[2] - 31));})},
-    {"2d 0-1 float", from_function({500,500}, [](std::vector<size_t> const& i) -> float {
+    {"2d 0-1 float", lazy_from_function({500,500}, [](std::vector<size_t> const& i) -> float {
         return float(i[0] + 500*i[1]) / 250000.0f; })},
+    // Native-spacing crops retain cloud lobes, Nyx peaks/corrections, and
+    // Miranda's interface without materializing the full source volumes.
+    {"3d isabel cloud float", lazy_from_function({64,64,32}, [](std::vector<size_t> const& i) -> float {
+        return pressio_test_datasets::isabel_cloud(i[0] + 112, i[1] + 128, i[2]); })},
+    {"3d nyx 100kb float", lazy_from_function({32,32,32}, [](std::vector<size_t> const& i) -> float {
+        return pressio_test_datasets::nyx_density_100kb(i[0] + 320, i[1] + 176, i[2] + 152); })},
+    {"3d miranda density float", lazy_from_function({32,32,64}, [](std::vector<size_t> const& i) -> float {
+        return pressio_test_datasets::miranda_density(i[0] + 176, i[1] + 176, i[2] + 96); })},
   };
   return cases;
+}
+
+TEST(DatasetGenerators, LazyGenerationIsCachedPerDataset) {
+  size_t evaluations = 0;
+  auto evaluate = [&evaluations](std::vector<size_t> const& i) -> float {
+    ++evaluations;
+    return float(i[0] + 10*i[1]);
+  };
+  // Use the same callable type for two datasets to catch caches accidentally
+  // shared by every instantiation of a generator instead of by each factory.
+  const auto first = lazy_from_function({2,3}, evaluate);
+  const auto second = lazy_from_function({3,4}, evaluate);
+  EXPECT_EQ(evaluations, 0u);
+
+  auto first_data = first();
+  ASSERT_EQ(first_data->num_elements(), 6u);
+  EXPECT_EQ(evaluations, 6u);
+  EXPECT_EQ(first(), first_data);
+  EXPECT_EQ(evaluations, 6u);
+
+  auto second_data = second();
+  ASSERT_EQ(second_data->num_elements(), 12u);
+  EXPECT_NE(second_data, first_data);
+  EXPECT_EQ(evaluations, 18u);
+  EXPECT_EQ(second(), second_data);
+  EXPECT_EQ(first(), first_data);
+  EXPECT_EQ(evaluations, 18u);
 }
 
 std::vector<std::string> data_test_cases_names() {
@@ -134,8 +184,9 @@ class PressioLaunchIntegrationConfigOnly : public testing::TestWithParam<std::st
 
 class PressioCompressorIntegrationConfigAndData : public testing::TestWithParam<std::tuple<std::string, std::string>> {
   void SetUp() {
+    if(skip_list.find(GetParam()) != skip_list.end()) GTEST_SKIP();
     compressor = pressio().get_compressor(std::get<0>(GetParam()));
-    data = data_test_cases()[std::get<1>(GetParam())];
+    data = data_test_cases().at(std::get<1>(GetParam()))();
   }
 
   protected:
@@ -331,7 +382,6 @@ TEST_P(PressioLaunchIntegrationConfigOnly, HasConfiguration) {
 }
 
 TEST_P(PressioCompressorIntegrationConfigAndData, Compress) {
-  if(skip_list.find(GetParam()) != skip_list.end()) GTEST_SKIP();
   pressio_data output = pressio_data::empty(pressio_byte_dtype, {});
   pressio_data decompress = pressio_data::clone(*this->data);
   int rc = compressor->compress(this->data.get(), &output);

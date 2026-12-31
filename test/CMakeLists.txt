@@ -69,7 +69,14 @@ if(LIBPRESSIO_HAS_SZGPU)
   target_link_libraries(test_szgpu_plugin PRIVATE szgpu::szgpu)
 endif()
 
-add_executable(test_compressor_integration ./test_compressor_integration.cc mpi_test_main.cc)
+add_executable(test_compressor_integration
+  test_compressor_integration.cc
+  test_dataset_generators.cc
+  mpi_test_main.cc
+  datasets/isabel.cc
+  datasets/nyx_100kb.cc
+  datasets/miranda.cc
+)
 target_link_libraries(test_compressor_integration PRIVATE libpressio GTest::gtest GTest::gmock ${CMAKE_DL_LIBS})
 if(LIBPRESSIO_HAS_MPI)
   target_link_libraries(test_compressor_integration PRIVATE MPI::MPI_CXX)
