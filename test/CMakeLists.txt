@@ -31,6 +31,12 @@ add_subdirectory(${CMAKE_CURRENT_BINARY_DIR}/googletest-src
 else()
     message(INFO "Google Test Found!")
 endif()
+# Installed GoogleTest exports namespaced targets; the bundled fallback uses bare names.
+foreach(component gtest gtest_main gmock)
+  if(TARGET GTest::${component} AND NOT TARGET ${component})
+    add_library(${component} ALIAS GTest::${component})
+  endif()
+endforeach()
 include(GoogleTest)
 
 function(add_gtest)
@@ -170,4 +176,9 @@ endif()
 if(LIBPRESSIO_HAS_SZ AND LIBPRESSIO_HAS_FPZIP AND LIBPRESSIO_BUILD_MODE STREQUAL "FULL")
   add_executable(test_roibin test_roibin.cc)
   target_link_libraries(test_roibin libpressio)
+endif()
+
+if(LIBPRESSIO_HAS_MSz)
+  add_gtest(test_msz.cc)
+  target_link_libraries(test_msz PRIVATE MSz::MSz)
 endif()

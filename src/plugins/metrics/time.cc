@@ -1,24 +1,15 @@
-#include <chrono>
 #include "pressio_options.h"
 #include "pressio_compressor.h"
 #include "libpressio_ext/cpp/metrics.h"
 #include "libpressio_ext/cpp/options.h"
 #include "libpressio_ext/cpp/pressio.h"
 #include "std_compat/memory.h"
+#include "timer.h"
 
 namespace libpressio { namespace metrics {
 
 namespace time_ns {
-    using std::chrono::high_resolution_clock;
-    using std::chrono::time_point;
-    using std::chrono::duration_cast;
-    using std::chrono::milliseconds;
-  struct time_range{
-    time_point<high_resolution_clock> begin;
-    time_point<high_resolution_clock> end;
-    unsigned int elapsed() const { return duration_cast<milliseconds>(end-begin).count(); }
-  };
-  using timer = compat::optional<time_range>;
+  using namespace libpressio::utils;
   struct compression_actions {
     timer check_options;
     timer set_options;

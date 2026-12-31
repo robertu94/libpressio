@@ -84,6 +84,8 @@ add_library(libpressio
   ./src/pressio_options_iter.cc
   ./src/pressio_highlevel.cc
   ./src/external_parse.cc
+  ./src/timer.cc
+  ./src/timer.h
   ./src/iless.cc
 
   ./src/plugins/domains/base.cc
@@ -117,7 +119,7 @@ add_library(libpressio
   include/pressio_option.h
   include/pressio_options.h
   include/pressio_options_iter.h
-  
+
   #private headers
   src/external_parse.h
   src/multi_dimensional_iterator.h
@@ -751,7 +753,15 @@ if(LIBPRESSIO_HAS_GRIB)
   libpressio_plugin_file(io/grib.cc)
 endif()
 
-# static libraries and some system linkers will strip the registration classes 
+option(LIBPRESSIO_HAS_MSz "build support for MSz for feature preservation" OFF)
+if(LIBPRESSIO_HAS_MSz)
+  set(LIBPRESSIO_FEATURES "${LIBPRESSIO_FEATURES} MSz")
+  find_package(MSz REQUIRED)
+  target_link_libraries(libpressio PRIVATE MSz::MSz)
+  libpressio_plugin_file(compressors/msz.cc)
+endif()
+
+# static libraries and some system linkers will strip the registration classes
 # causing nothing to be registered
 add_executable(pressio_register_generator src/pressio_register_generator.cc)
 target_compile_features(pressio_register_generator PRIVATE cxx_std_11)
