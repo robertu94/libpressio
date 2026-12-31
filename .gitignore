@@ -5,3 +5,4 @@ spack-*
 .clangd
 .cache/
 build-*
+build/

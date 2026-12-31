@@ -182,3 +182,28 @@ if(LIBPRESSIO_HAS_MSz)
   add_gtest(test_msz.cc)
   target_link_libraries(test_msz PRIVATE MSz::MSz)
 endif()
+
+if(LIBPRESSIO_HAS_FZGPUMODULES)
+  add_executable(test_fzgm test_fzgm.cc)
+  target_link_libraries(test_fzgm PRIVATE libpressio GTest::gtest_main)
+  gtest_discover_tests(test_fzgm)
+
+  if(BUILD_PYTHON_WRAPPER)
+    find_package(Python3)
+    add_test(test_fzgm_python_wrapper
+      ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test_fzgm_python.py
+      ${CMAKE_BINARY_DIR}/tools/swig
+    )
+    add_test(test_fzgm_config_python
+      ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test_fzgm_config_python.py
+      ${CMAKE_BINARY_DIR}/tools/swig
+    )
+    add_test(test_fzgm_archive_python
+      ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test_fzgm_archive_python.py
+      ${CMAKE_BINARY_DIR}/tools/swig
+    )
+  endif()
+endif()
