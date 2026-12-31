@@ -10,7 +10,7 @@
 #include "api/MSz.h"
 #include <string>
 
-namespace libpressio { namespace msz_ns {
+namespace libpressio { namespace compressors { namespace msz_ns {
     using namespace std::string_literals;
 
 class msz_compressor_plugin : public libpressio_compressor_plugin {
@@ -47,8 +47,8 @@ public:
     struct pressio_options options;
     set(options, "pressio:thread_safe", pressio_thread_safety_multiple);
     set(options, "pressio:stability", "experimental");
-    std::vector<std::string> invalidations {}; 
-    std::vector<pressio_configurable const*> invalidation_children {&*compressor}; 
+    std::vector<std::string> invalidations {};
+    std::vector<pressio_configurable const*> invalidation_children {&*compressor};
     set(options, "predictors:error_dependent", get_accumulate_configuration("predictors:error_dependent", invalidation_children, invalidations));
     set(options, "predictors:error_agnostic", get_accumulate_configuration("predictors:error_agnostic", invalidation_children, invalidations));
     set(options, "predictors:runtime", get_accumulate_configuration("predictors:runtime", invalidation_children, invalidations));
@@ -64,7 +64,7 @@ public:
   {
     struct pressio_options options;
     set_meta(options, "msz:compressor", compressor_id, compressor);
-    set(options, "pressio:description", R"()");
+    set(options, "pressio:description", "Preserve topological features by correcting a child compressor with MSZ edits.");
     set(options, "msz:preservation_options","what feature to preserve");
     set(options, "msz:connectivity_type", "how does the points connect to adjacent points");
     set(options, "msz:accelerator", "what hardware to use");
@@ -116,7 +116,7 @@ public:
         if(get(options, "msz:accelerator_str", &tmp) == pressio_options_key_set) {
             uint32_t new_setting = 0;
             if(tmp == "cpu") new_setting = MSZ_ACCELERATOR_NONE;
-            if(tmp == "omp") new_setting = MSZ_ACCELERATOR_OMP;
+            if(tmp == "openmp" || tmp == "omp") new_setting = MSZ_ACCELERATOR_OMP;
             if(tmp == "cuda") new_setting = MSZ_ACCELERATOR_CUDA;
             accelerator = new_setting;
         }
@@ -127,10 +127,12 @@ public:
     get(options, "msz:accelerator", &accelerator);
     get(options, "msz:count_faults", &count_faults);
 
-    if(preservation_options & MSZ_PRESERVE_MIN & MSZ_PRESERVE_PATH & ~MSZ_PRESERVE_MAX ) {
+    if((preservation_options & MSZ_PRESERVE_MIN) &&
+       (preservation_options & MSZ_PRESERVE_PATH) && !(preservation_options & MSZ_PRESERVE_MAX)) {
         return set_error(1, "both preserve min and path cannot be set together without max");
     }
-    else if(preservation_options & MSZ_PRESERVE_MAX & MSZ_PRESERVE_PATH & ~MSZ_PRESERVE_MIN) {
+    else if((preservation_options & MSZ_PRESERVE_MAX) &&
+            (preservation_options & MSZ_PRESERVE_PATH) && !(preservation_options & MSZ_PRESERVE_MIN)) {
         return set_error(1, "both preserve max and path cannot be set together without min");
     }
 
@@ -225,6 +227,7 @@ public:
     char* compressed_buffer = nullptr;
     auto cleanup_compressed_buffer =  make_cleanup([&]{if(compressed_buffer != nullptr)free(compressed_buffer);});
     size_t compressed_buffer_size = 0;
+    this->edits_size = 0;
     if(num_edits != 0){
         start(timers.compress_edits);
         int status = MSz_compress_edits_zstd(
@@ -260,39 +263,46 @@ public:
                       struct pressio_data* output) override
   {
     auto input = domain_manager().make_readable(domain_plugins().build("malloc"), *real_input);
-    auto header = static_cast<uint64_t*>(input.data());
-    pressio_data compressed = pressio_data::nonowning(pressio_byte_dtype, header+HEADER_LEN, {header[COMPRESSED_SIZE]});
-    char* compressed_edits = reinterpret_cast<char*>(((uint8_t*)header+HEADER_LEN)+header[COMPRESSED_SIZE]);
+    constexpr size_t header_size = HEADER_LEN * sizeof(uint64_t);
+    if(!input.has_data() || input.size_in_bytes() < header_size) {
+        return set_error(1, "truncated MSZ header");
+    }
+    uint64_t header[HEADER_LEN];
+    memcpy(header, input.data(), header_size);
+    size_t payload_size = input.size_in_bytes() - header_size;
+    if(header[COMPRESSED_SIZE] > payload_size ||
+       header[EDITS_SIZE] != payload_size - header[COMPRESSED_SIZE]) {
+        return set_error(1, "invalid MSZ payload lengths");
+    }
+    auto payload = static_cast<char*>(input.data()) + header_size;
+    pressio_data compressed = pressio_data::nonowning(pressio_byte_dtype, payload, {header[COMPRESSED_SIZE]});
+    char* compressed_edits = payload + header[COMPRESSED_SIZE];
 
-    compressor->decompress(&compressed, output);
+    if(compressor->decompress(&compressed, output) > 0) {
+        return set_error(compressor->error_code(), compressor->error_msg());
+    }
     *output = domain_manager().make_readable(domain_plugins().build("malloc"), std::move(*output));
     pressio_dtype output_dtype = output->dtype();
-    *output = output->cast(pressio_double_dtype);
 
     if(header[EDITS_SIZE] != 0) {
-        int num_edits  = 0;
+        int num_edits = 0;
         MSz_edit_t* edits = nullptr;
         auto cleanup_edits = make_cleanup([&]{free(edits);});
         start(timers.decompress_edits);
-        MSz_decompress_edits_zstd(
-                compressed_edits,
-                header[1],
-                num_edits,
-                &edits
-                );
+        int status = MSz_decompress_edits_zstd(
+                compressed_edits, header[EDITS_SIZE], num_edits, &edits);
         stop(timers.decompress_edits);
+        if(status != MSZ_ERR_NO_ERROR) return msz_error_msg(status);
 
-
+        *output = output->cast(pressio_double_dtype);
         auto msz_dims = output->normalized_dims(3, 1);
         start(timers.apply_edits);
-        MSz_apply_edits(
-                static_cast<double*>(output->data()),
-                num_edits, edits,
-                msz_dims[0], msz_dims[1], msz_dims[2],
-                accelerator
-                );
+        status = MSz_apply_edits(
+                static_cast<double*>(output->data()), num_edits, edits,
+                msz_dims[0], msz_dims[1], msz_dims[2], accelerator, device_id, num_threads);
         stop(timers.apply_edits);
         *output = output->cast(output_dtype);
+        if(status != MSZ_ERR_NO_ERROR) return msz_error_msg(status);
     }
 
     return 0;
@@ -326,7 +336,7 @@ public:
   }
 
   void set_name_impl(std::string const& new_name) override {
-      if(!new_name.empty()) compressor->set_name(new_name + "/casted");
+      if(!new_name.empty()) compressor->set_name(new_name + "/msz");
       else compressor->set_name("");
   }
 
@@ -335,7 +345,7 @@ public:
   double rel_error_bound = 1e-3;
   int32_t accelerator = MSZ_ACCELERATOR_NONE;
   int32_t device_id = 0;
-  uint32_t num_threads = 0;
+  uint32_t num_threads = 1;
   bool count_faults = false;
 
 
@@ -371,9 +381,8 @@ public:
   }
 };
 
-static pressio_register compressor_many_fields_plugin(compressor_plugins(), "msz", []() {
+pressio_register registration(compressor_plugins(), "msz", []() {
   return compat::make_unique<msz_compressor_plugin>();
 });
 
-} }
-
+} } }

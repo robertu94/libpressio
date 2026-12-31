@@ -6,9 +6,9 @@
 #include "std_compat/memory.h"
 #include "timer.h"
 
-namespace libpressio {
+namespace libpressio { namespace metrics {
 
-namespace time_metrics{
+namespace time_ns {
   using namespace libpressio::utils;
   struct compression_actions {
     timer check_options;
@@ -52,10 +52,10 @@ class time_plugin : public libpressio_metrics_plugin {
   }
 
   int begin_check_options_impl(struct pressio_options const* opts) override {
-    self_time.check_options = time_metrics::time_range();
+    self_time.check_options = time_range();
     self_time.check_options->begin = high_resolution_clock::now();
 
-    child_time.begin_check_options = time_metrics::time_range();
+    child_time.begin_check_options = time_range();
     child_time.begin_check_options->begin = high_resolution_clock::now();
     child->begin_check_options(opts);
     child_time.begin_check_options->end = high_resolution_clock::now();
@@ -65,7 +65,7 @@ class time_plugin : public libpressio_metrics_plugin {
   int end_check_options_impl(struct pressio_options const* opts, int rc) override {
     self_time.check_options->end = high_resolution_clock::now(); // NOLINT(bugprone-unchecked-optional-access)
 
-    child_time.end_check_options = time_metrics::time_range();
+    child_time.end_check_options = time_range();
     child_time.end_check_options->begin = high_resolution_clock::now();
     child->end_check_options(opts, rc);
     child_time.end_check_options->end = high_resolution_clock::now();
@@ -73,10 +73,10 @@ class time_plugin : public libpressio_metrics_plugin {
   }
 
   int begin_get_options_impl() override {
-    self_time.get_options = time_metrics::time_range();
+    self_time.get_options = time_range();
     self_time.get_options->begin = high_resolution_clock::now();
 
-    child_time.begin_get_options = time_metrics::time_range();
+    child_time.begin_get_options = time_range();
     child_time.begin_get_options->begin = high_resolution_clock::now();
     child->begin_get_options();
     child_time.begin_get_options->end = high_resolution_clock::now();
@@ -86,7 +86,7 @@ class time_plugin : public libpressio_metrics_plugin {
   int end_get_options_impl(struct pressio_options const* opts) override {
     self_time.get_options->end = high_resolution_clock::now();  // NOLINT(bugprone-unchecked-optional-access)
 
-    child_time.end_get_options = time_metrics::time_range();
+    child_time.end_get_options = time_range();
     child_time.end_get_options->begin = high_resolution_clock::now();
     child->end_get_options(opts);
     child_time.end_get_options->end = high_resolution_clock::now();
@@ -94,10 +94,10 @@ class time_plugin : public libpressio_metrics_plugin {
   }
 
   int begin_get_configuration_impl() override {
-    self_time.get_configuration = time_metrics::time_range();
+    self_time.get_configuration = time_range();
     self_time.get_configuration->begin = high_resolution_clock::now();
 
-    child_time.begin_get_configuration = time_metrics::time_range();
+    child_time.begin_get_configuration = time_range();
     child_time.begin_get_configuration->begin = high_resolution_clock::now();
     child->begin_get_configuration();
     child_time.begin_get_configuration->end = high_resolution_clock::now();
@@ -107,7 +107,7 @@ class time_plugin : public libpressio_metrics_plugin {
   int end_get_configuration_impl(struct pressio_options const& opts) override {
     self_time.get_configuration->end = high_resolution_clock::now();// NOLINT(bugprone-unchecked-optional-access)
 
-    child_time.end_get_configuration = time_metrics::time_range();
+    child_time.end_get_configuration = time_range();
     child_time.end_get_configuration->begin = high_resolution_clock::now();
     child->end_get_configuration(opts);
     child_time.end_get_configuration->end = high_resolution_clock::now();
@@ -115,10 +115,10 @@ class time_plugin : public libpressio_metrics_plugin {
   }
 
   int begin_set_options_impl(struct pressio_options const& opts) override {
-    self_time.set_options = time_metrics::time_range();
+    self_time.set_options = time_range();
     self_time.set_options->begin = high_resolution_clock::now();
 
-    child_time.begin_set_options = time_metrics::time_range();
+    child_time.begin_set_options = time_range();
     child_time.begin_set_options->begin = high_resolution_clock::now();
     child->begin_set_options(opts);
     child_time.begin_set_options->end = high_resolution_clock::now();
@@ -128,7 +128,7 @@ class time_plugin : public libpressio_metrics_plugin {
   int end_set_options_impl(struct pressio_options const& opts, int rc) override {
     self_time.set_options->end = high_resolution_clock::now();// NOLINT(bugprone-unchecked-optional-access)
 
-    child_time.end_set_options = time_metrics::time_range();
+    child_time.end_set_options = time_range();
     child_time.end_set_options->begin = high_resolution_clock::now();
     child->end_set_options(opts, rc);
     child_time.end_set_options->end = high_resolution_clock::now();
@@ -136,10 +136,10 @@ class time_plugin : public libpressio_metrics_plugin {
   }
 
   int begin_compress_impl(const struct pressio_data * input, struct pressio_data const * output) override {
-    self_time.compress = time_metrics::time_range();
+    self_time.compress = time_range();
     self_time.compress->begin = high_resolution_clock::now();
 
-    child_time.begin_compress = time_metrics::time_range();
+    child_time.begin_compress = time_range();
     child_time.begin_compress->begin = high_resolution_clock::now();
     child->begin_compress(input, output);
     child_time.begin_compress->end = high_resolution_clock::now();
@@ -149,7 +149,7 @@ class time_plugin : public libpressio_metrics_plugin {
   int end_compress_impl(struct pressio_data const* input, pressio_data const * output, int rc) override {
     self_time.compress->end = high_resolution_clock::now();// NOLINT(bugprone-unchecked-optional-access)
 
-    child_time.end_compress = time_metrics::time_range();
+    child_time.end_compress = time_range();
     child_time.end_compress->begin = high_resolution_clock::now();
     child->end_compress(input, output, rc);
     child_time.end_compress->end = high_resolution_clock::now();
@@ -157,10 +157,10 @@ class time_plugin : public libpressio_metrics_plugin {
   }
 
   int begin_decompress_impl(struct pressio_data const* input, pressio_data const* output) override {
-    self_time.decompress = time_metrics::time_range();
+    self_time.decompress = time_range();
     self_time.decompress->begin = high_resolution_clock::now();
 
-    child_time.begin_decompress = time_metrics::time_range();
+    child_time.begin_decompress = time_range();
     child_time.begin_decompress->begin = high_resolution_clock::now();
     child->begin_decompress(input, output);
     child_time.begin_decompress->end = high_resolution_clock::now();
@@ -170,7 +170,7 @@ class time_plugin : public libpressio_metrics_plugin {
   int end_decompress_impl(struct pressio_data const* input, pressio_data const* output, int rc) override {
     self_time.decompress->end = high_resolution_clock::now();// NOLINT(bugprone-unchecked-optional-access)
 
-    child_time.end_decompress = time_metrics::time_range();
+    child_time.end_decompress = time_range();
     child_time.end_decompress->begin = high_resolution_clock::now();
     child->end_decompress(input, output, rc);
     child_time.end_decompress->end = high_resolution_clock::now();
@@ -179,10 +179,10 @@ class time_plugin : public libpressio_metrics_plugin {
 
   int begin_compress_many_impl(compat::span<const pressio_data* const> const& inputs,
                                    compat::span<const pressio_data* const> const& outputs) override {
-    self_time.compress_many = time_metrics::time_range();
+    self_time.compress_many = time_range();
     self_time.compress_many->begin = high_resolution_clock::now();
 
-    child_time.begin_compress_many = time_metrics::time_range();
+    child_time.begin_compress_many = time_range();
     child_time.begin_compress_many->begin = high_resolution_clock::now();
     child->begin_compress_many(inputs, outputs);
     child_time.begin_compress_many->end = high_resolution_clock::now();
@@ -193,7 +193,7 @@ class time_plugin : public libpressio_metrics_plugin {
                                    compat::span<const pressio_data* const> const& outputs, int rc) override {
     self_time.compress_many->end = high_resolution_clock::now();// NOLINT(bugprone-unchecked-optional-access)
 
-    child_time.end_compress_many = time_metrics::time_range();
+    child_time.end_compress_many = time_range();
     child_time.end_compress_many->begin = high_resolution_clock::now();
     child->end_compress_many(inputs, outputs, rc);
     child_time.end_compress_many->end = high_resolution_clock::now();
@@ -203,10 +203,10 @@ class time_plugin : public libpressio_metrics_plugin {
 
   int begin_decompress_many_impl(compat::span<const pressio_data* const> const& inputs,
                                    compat::span<const pressio_data* const> const& outputs) override {
-    self_time.decompress_many = time_metrics::time_range();
+    self_time.decompress_many = time_range();
     self_time.decompress_many->begin = high_resolution_clock::now();
 
-    child_time.begin_decompress_many = time_metrics::time_range();
+    child_time.begin_decompress_many = time_range();
     child_time.begin_decompress_many->begin = high_resolution_clock::now();
     child->begin_decompress_many(inputs, outputs);
     child_time.begin_decompress_many->end = high_resolution_clock::now();
@@ -217,7 +217,7 @@ class time_plugin : public libpressio_metrics_plugin {
                                    compat::span<const pressio_data* const> const& outputs, int rc) override {
     self_time.decompress_many->end = high_resolution_clock::now();// NOLINT(bugprone-unchecked-optional-access)
 
-    child_time.end_decompress_many = time_metrics::time_range();
+    child_time.end_decompress_many = time_range();
     child_time.end_decompress_many->begin = high_resolution_clock::now();
     child->end_decompress_many(inputs, outputs, rc);
     child_time.end_decompress_many->end = high_resolution_clock::now();
@@ -269,7 +269,7 @@ class time_plugin : public libpressio_metrics_plugin {
   pressio_options get_metrics_results(pressio_options const & parent)  override {
     struct pressio_options opt = child->get_metrics_results(parent);
 
-    auto set_or = [&opt, this](const char* key, time_metrics::timer time) {
+    auto set_or = [&opt, this](const char* key, timer time) {
       if(time) {
         set(opt, key, time->elapsed());
       } else {
@@ -332,6 +332,6 @@ class time_plugin : public libpressio_metrics_plugin {
   pressio_metrics child = metrics_plugins().build("noop");
 };
 
-static pressio_register metrics_time_plugin(metrics_plugins(), "time", [](){ return compat::make_unique<time_plugin>(); });
+pressio_register registration(metrics_plugins(), "time", [](){ return compat::make_unique<time_plugin>(); });
 }
-}
+}}

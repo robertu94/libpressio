@@ -28,6 +28,12 @@ add_subdirectory(${CMAKE_CURRENT_BINARY_DIR}/googletest-src
   ${CMAKE_CURRENT_BINARY_DIR}/googletest-build
   EXCLUDE_FROM_ALL)
 endif()
+# Installed GoogleTest exports namespaced targets; the bundled fallback uses bare names.
+foreach(component gtest gtest_main gmock)
+  if(TARGET GTest::${component} AND NOT TARGET ${component})
+    add_library(${component} ALIAS GTest::${component})
+  endif()
+endforeach()
 include(GoogleTest)
 
 function(add_gtest)
@@ -111,7 +117,7 @@ install(TARGETS pressio_smoke_tests)
 if(LIBPRESSIO_HAS_LIBDISTRIBUTED AND LIBPRESSIO_HAS_MPI)
   find_package(MPI)
   add_gtest(test_distributed.cc)
-  target_link_libraries(test_distributed PRIVATE MPI::MPI_CXX)
+  target_link_libraries(test_distributed PRIVATE MPI::MPI_CXX LibDistributed::libdistributed)
 endif()
 
 if(BUILD_PYTHON_WRAPPER AND LIBPRESSIO_HAS_SZ AND ${LIBPRESSIO_BUILD_MODE} STREQUAL FULL)
@@ -151,4 +157,9 @@ endif()
 if(LIBPRESSIO_HAS_SZ AND LIBPRESSIO_HAS_FPZIP AND LIBPRESSIO_BUILD_MODE STREQUAL "FULL")
   add_executable(test_roibin test_roibin.cc)
   target_link_libraries(test_roibin libpressio)
+endif()
+
+if(LIBPRESSIO_HAS_MSz)
+  add_gtest(test_msz.cc)
+  target_link_libraries(test_msz PRIVATE MSz::MSz)
 endif()

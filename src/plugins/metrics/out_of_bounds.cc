@@ -11,7 +11,7 @@
 #include "libpressio_ext/cpp/domain_manager.h"
 #include "std_compat/memory.h"
 
-namespace libpressio { namespace out_of_bounds_metrics_ns {
+namespace libpressio { namespace metrics { namespace out_of_bounds_metrics_ns {
 
 class out_of_bounds_plugin : public libpressio_metrics_plugin {
   public:
@@ -122,6 +122,9 @@ class out_of_bounds_plugin : public libpressio_metrics_plugin {
   struct pressio_options get_documentation_impl() const override {
     pressio_options opt;
     set(opt, "pressio:description", R"(produces a report of the values that are out of bounds)");
+    set(opt, "pressio:abs", "absolute error bound for reporting out-of-range values");
+    set(opt, "pressio:rel", "value-range relative error bound for reporting out-of-range values");
+    set(opt, "pressio:pw_rel", "pointwise relative error bound for reporting out-of-range values");
     set(opt, "out_of_bounds:oob", "a 3xN array where [i*3]= input, [i*3+1]=output, [i*3+2]=error");
     set(opt, "out_of_bounds:index", "a length N array containing the indexes of the out of range values");
     set(opt, "out_of_bounds:print_first_k",
@@ -156,6 +159,6 @@ class out_of_bounds_plugin : public libpressio_metrics_plugin {
 
 };
 
-static pressio_register metrics_out_of_bounds_plugin(metrics_plugins(), "out_of_bounds", [](){ return compat::make_unique<out_of_bounds_plugin>(); });
+pressio_register registration(metrics_plugins(), "out_of_bounds", [](){ return compat::make_unique<out_of_bounds_plugin>(); });
 }}
-
+}
