@@ -19,7 +19,14 @@ option(BUILD_SHARED_LIBS "build libpressio as a shared library" ON)
 option(CMAKE_POSITION_INDEPENDENT_CODE "build libpressio with position indpendent code" ON)
 
 
-include(GNUInstallDirs)
+if(NOT DEFINED SKBUILD)
+    include(GNUInstallDirs)
+else()
+    set(CMAKE_INSTALL_INCLUDEDIR ${SKBUILD_HEADERS_DIR})
+    set(CMAKE_INSTALL_LIBDIR ${SKBUILD_PLATLIB_DIR})
+    set(CMAKE_INSTALL_PREFIX ${SKBUILD_DATA_DIR})
+endif()
+
 include(CheckCXXCompilerFlag)
 include(CMakeDependentOption)
 
@@ -77,11 +84,15 @@ add_library(libpressio
   ./src/pressio_options_iter.cc
   ./src/pressio_highlevel.cc
   ./src/external_parse.cc
+  ./src/timer.cc
+  ./src/timer.h
   ./src/iless.cc
 
   ./src/plugins/domains/base.cc
   ./src/plugins/compressors/compressor_base.cc
+  ./src/plugins/compressors/trampoline.cc
   ./src/plugins/metrics/metrics_base.cc
+  ./src/plugins/metrics/trampoline.cc
   ./src/plugins/io/io.cc
 
   ./src/plugins/domains/user.cc
@@ -110,7 +121,7 @@ add_library(libpressio
   include/pressio_option.h
   include/pressio_options.h
   include/pressio_options_iter.h
-  
+
   #private headers
   src/external_parse.h
   src/multi_dimensional_iterator.h
@@ -128,11 +139,14 @@ endif()
 #instead of using target_sources libpressio_plugin_source to gather the list of plugin files
 #in order to generate a source file for static linking of libpressio
 set(LIBPRESSIO_BUILT_PLUGINS "")
-macro(libpressio_plugin_file file_name)
+macro(libpressio_plugin_file_aux file_name)
     target_sources(libpressio
       PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/${file_name}
       )
+endmacro()
+macro(libpressio_plugin_file file_name)
+  libpressio_plugin_file_aux("${file_name}")
   list(APPEND LIBPRESSIO_BUILT_PLUGINS "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/${file_name}")
 endmacro()
 #REQUIRED CORE plugins included in every build of libpressio
@@ -140,9 +154,7 @@ libpressio_plugin_file(domains_metrics/print.cc)
 libpressio_plugin_file(compressors/noop.cc)
 libpressio_plugin_file(compressors/pressio.cc)
 libpressio_plugin_file(metrics/composite.cc)
-libpressio_plugin_file(metrics/external.cc)
 libpressio_plugin_file(metrics/error_stat.cc)
-libpressio_plugin_file(launch/external_forkexec.cc)
 libpressio_plugin_file(launch_metrics/noop.cc)
 libpressio_plugin_file(launch_metrics/print.cc)
 libpressio_plugin_file(metrics/noop.cc)
@@ -151,6 +163,15 @@ libpressio_plugin_file(io/by_extension.cc)
 libpressio_plugin_file(io/posix.cc)
 libpressio_plugin_file(domains/malloc.cc)
 libpressio_plugin_file(domains/nonowning.cc)
+
+#RECOMMENDED plugins that should be included when building libpressio
+option(LIBPRESSIO_WITH_EXTERNAL "Support external plugins" ON)
+if(LIBPRESSIO_WITH_EXTERNAL)
+  libpressio_plugin_file(metrics/external.cc)
+  libpressio_plugin_file(launch/external_forkexec.cc)
+endif()
+
+message(STATUS "LIBPRESSIO_BUILD_MODE = ${LIBPRESSIO_BUILD_MODE}")
 
 #optional components created with libpressio_optional_component don't require dependencies
 #they can be enabled in two (non-exclusive) ways:
@@ -162,9 +183,21 @@ function(libpressio_optional_component name description file_names)
   string(TOUPPER "${name}" name_upper)
   cmake_dependent_option(LIBPRESSIO_HAS_${name_upper} ${description} OFF "LIBPRESSIO_BUILD_MODE STREQUAL CORE" OFF)
   if(LIBPRESSIO_HAS_${name_upper} OR LIBPRESSIO_BUILD_MODE STREQUAL FULL)
-    foreach(file_name IN LISTS file_names)
-    libpressio_plugin_file(/${file_name})
-    endforeach()
+    message(STATUS "LIBPRESSIO_HAS_${name_upper} = ON")
+    list(LENGTH file_names LIBPRESSIO_OPTIONAL_COMPONENT_NFILES)
+    if("${LIBPRESSIO_OPTIONAL_COMPONENT_NFILES}" GREATER 0)
+      list(GET file_names 0 LIBPRESSIO_OPTIONAL_COMPONENT_FILE)
+      libpressio_plugin_file(/${LIBPRESSIO_OPTIONAL_COMPONENT_FILE})
+      set(LIBPRESSIO_BUILT_PLUGINS "${LIBPRESSIO_BUILT_PLUGINS}" PARENT_SCOPE)
+      if("${LIBPRESSIO_OPTIONAL_COMPONENT_NFILES}" GREATER 1)
+        list(SUBLIST file_names 1 -1 LIBPRESSIO_OPTIONAL_COMPONENT_FILES_AUX)
+        foreach(file_name IN LISTS LIBPRESSIO_OPTIONAL_COMPONENT_FILES_AUX)
+          libpressio_plugin_file_aux(/${file_name})
+        endforeach()
+      endif()
+    endif()
+  else()
+    message(STATUS "LIBPRESSIO_HAS_${name_upper} = OFF")
   endif()
 endfunction()
 
@@ -180,6 +213,7 @@ libpressio_optional_component(numpy "build the numpy io plugin" /io/numpy.cc)
 libpressio_optional_component(copy_template "build the numpy io plugin" /io/copy_template.cc)
 libpressio_optional_component(size "build the size metrics plugin" /metrics/size.cc)
 libpressio_optional_component(time "build the time metrics plugin" /metrics/time.cc)
+libpressio_optional_component(dist_qoi "build the dist_qoi metrics plugin" /metrics/dist_qoi.cc)
 libpressio_optional_component(autocorr "build the autocorr metrics plugin" /metrics/autocorr.cc)
 libpressio_optional_component(chunking "build the chunking compressor plugin" "/compressors/chunking.cc;/compressors/chunking_impl.cc")
 libpressio_optional_component(delta_encoding "build the delta_encoding compressor plugin" /compressors/delta_encoding.cc)
@@ -189,7 +223,7 @@ libpressio_optional_component(entropy "build the entropy metrics plugin" /metric
 libpressio_optional_component(historian "build the historian metrics plugin" /metrics/historian.cc)
 libpressio_optional_component(input_stats "build the input_stats metrics plugin" /metrics/input_stats.cc)
 libpressio_optional_component(iota "build the iota io plugin" /io/iota.cc)
-libpressio_optional_component(kl_divergance "build the kl_divergance plugin" /metrics/kl_divergance.cc)
+libpressio_optional_component(kl_divergence "build the kl_divergence plugin" /metrics/kl_divergence.cc)
 libpressio_optional_component(ks_test "build the KS test metrics plugin" /metrics/ks_test.cc)
 libpressio_optional_component(kth_error "build the kth error metrics plugin" /metrics/kth_error.cc)
 libpressio_optional_component(linear_quantizer "build the linear quantizer compressor plugin" /compressors/linear_quantizer.cc)
@@ -211,9 +245,11 @@ libpressio_optional_component(sobolev "computes the sobolev norm" /metrics/sobol
 libpressio_optional_component(gradient "computes the gradient length" /metrics/gradlength.cc)
 libpressio_optional_component(out_of_bounds "computes the gradient length" /metrics/out_of_bounds.cc)
 libpressio_optional_component(write_debug_inputs "metric that writes output buffers for testing" /metrics/write_debug_inputs.cc)
-set(roibin_sources /compressors/roibin.cc /compressors/binning.cc /compressors/masked_binning.cc)
-libpressio_optional_component(roibin "build the roibin metacompressor" "${roibin_sources}")
+libpressio_optional_component(roibin "build the roibin metacompressor" /compressors/roibin.cc)
+libpressio_optional_component(binning "build the binning metacompressor" /compressors/binning.cc)
+libpressio_optional_component(masked_binning "build the masked binning metacompressor" /compressors/masked_binning.cc)
 libpressio_optional_component(pipeline "build the pipeline metacompressor" /compressors/pipeline.cc)
+
 
 option(LIBPRESSIO_INTERPROCEDURAL_OPTIMIZATION "Use interprocedural optimization (LTO)" OFF)
 if(LIBPRESSIO_INTERPROCEDURAL_OPTIMIZATION)
@@ -249,7 +285,34 @@ if(LIBPRESSIO_TREAT_WARNINGS_AS_ERRORS)
   target_compile_options(libpressio PRIVATE -Werror)
 endif()
 
-find_package(std_compat REQUIRED)
+find_package(std_compat CONFIG QUIET)
+if(NOT TARGET std_compat::std_compat)
+  include(FetchContent)
+  FetchContent_Declare(
+    std_compat
+    GIT_REPOSITORY https://github.com/robertu94/std_compat.git
+    GIT_TAG master
+  )
+
+  # std_compat honors the global BUILD_TESTING option.  Do not recursively
+  # configure its test suite; libpressio configures its own tests below.
+  set(_libpressio_build_testing ${BUILD_TESTING})
+  set(BUILD_TESTING OFF)
+  FetchContent_MakeAvailable(std_compat)
+  set(BUILD_TESTING ${_libpressio_build_testing})
+
+  # The upstream build target exposes its source include directory directly,
+  # whereas its installed package places those headers in std_compat/.  Stage
+  # the installed-layout equivalent for consumers of the fetched target.
+  set(_std_compat_include_dir "${CMAKE_BINARY_DIR}/_deps/std_compat-include")
+  file(MAKE_DIRECTORY "${_std_compat_include_dir}")
+  file(COPY "${std_compat_SOURCE_DIR}/include/"
+       DESTINATION "${_std_compat_include_dir}/std_compat")
+  target_include_directories(std_compat INTERFACE
+    "$<BUILD_INTERFACE:${_std_compat_include_dir}>")
+
+  add_library(std_compat::std_compat ALIAS std_compat)
+endif()
 target_link_libraries(libpressio PUBLIC std_compat::std_compat)
 
 option(LIBPRESSIO_HAS_OPENMP "accerate some plugins with OpenMP" OFF)
@@ -376,6 +439,27 @@ if(LIBPRESSIO_HAS_CUSZ)
   find_package(CUSZ REQUIRED)
   libpressio_plugin_file(/compressors/cusz.cc)
   target_link_libraries(libpressio PRIVATE CUSZ::cusz CUDA::cuda_driver CUDA::cudart)
+endif()
+
+option(LIBPRESSIO_HAS_EIP "build the EIP plugin" OFF)
+if(LIBPRESSIO_HAS_EIP)
+  enable_language(CUDA)
+  set(LIBPRESSIO_COMPRESSORS "${LIBPRESSIO_COMPRESSORS} eip")
+  find_package(CUSZ REQUIRED)
+  libpressio_plugin_file(compressors/eip.cc)
+  target_link_libraries(libpressio PRIVATE CUSZ::cusz CUDA::cuda_driver CUDA::cudart)
+endif()
+
+option(LIBPRESSIO_HAS_FZGPUMODULES "build the fzgpumodules plugin" OFF)
+if(LIBPRESSIO_HAS_FZGPUMODULES)
+  set(LIBPRESSIO_HAS_CUDA ON CACHE BOOL "Required by fzgpumodules" FORCE)
+  enable_language(CUDA)
+  find_package(CUDAToolkit REQUIRED)
+  find_package(FZGPUModules 2.0.1 REQUIRED)
+  set(LIBPRESSIO_COMPRESSORS "${LIBPRESSIO_COMPRESSORS} fzgpumodules")
+  libpressio_plugin_file(/compressors/fzgpumodules/fzgpumodules.cc)
+  target_link_libraries(libpressio PRIVATE FZGMOD::fzgmod)
+  target_link_libraries(libpressio PUBLIC CUDA::cudart)
 endif()
 
 option(LIBPRESSIO_HAS_SZ3 "build the SZ3 plugin" OFF)
@@ -565,6 +649,23 @@ if(LIBPRESSIO_HAS_CUSZP)
   libpressio_plugin_file(/compressors/cuszp.cc)
   target_link_libraries(libpressio PRIVATE cuSZp::cuSZp_shared)
 endif()
+option(LIBPRESSIO_HAS_LSCOMP "build the LSCOMP plugin" OFF)
+if(LIBPRESSIO_HAS_LSCOMP)
+  set(LIBPRESSIO_COMPRESSORS "${LIBPRESSIO_COMPRESSORS} LSCOMP")
+  find_package(cuLSZ REQUIRED)
+  libpressio_plugin_file(/compressors/lscomp.cc)
+  target_link_libraries(libpressio PRIVATE cuLSZ::cuLSZ)
+endif()
+option(LIBPRESSIO_HAS_SZGPU "build the SZ-GPU (FSZ) plugin" OFF)
+if(LIBPRESSIO_HAS_SZGPU)
+  if(NOT LIBPRESSIO_HAS_CUDA)
+    message(FATAL_ERROR "LIBPRESSIO_HAS_SZGPU requires LIBPRESSIO_HAS_CUDA=ON")
+  endif()
+  set(LIBPRESSIO_COMPRESSORS "${LIBPRESSIO_COMPRESSORS} szgpu")
+  find_package(szgpu REQUIRED)
+  libpressio_plugin_file(/compressors/szgpu.cc)
+  target_link_libraries(libpressio PRIVATE szgpu::szgpu)
+endif()
 
 option(LIBPRESSIO_HAS_FPZIP "build the fpzip plugin" OFF)
 if(LIBPRESSIO_HAS_FPZIP)
@@ -607,6 +708,7 @@ option(LIBPRESSIO_HAS_LUA "build multi-objective code" OFF)
 if(LIBPRESSIO_HAS_LUA)
   set(LIBPRESSIO_FEATURES "${LIBPRESSIO_FEATURES} lua")
   find_package(sol2 REQUIRED)
+  target_include_directories(libpressio PRIVATE ${SOL2_INCLUDE_DIRS})
   if(LIBPRESSIO_LUA_PKGCONFIG)
       find_package(PkgConfig REQUIRED)
       pkg_search_module(Lua IMPORTED_TARGET lua luajit)
@@ -618,10 +720,15 @@ if(LIBPRESSIO_HAS_LUA)
     target_link_libraries(libpressio PRIVATE PkgConfig::Lua)
   else()
     message(INFO "lua from cmake")
-    find_package(Lua)
-    target_link_libraries(libpressio PRIVATE ${LUA_LIBRARIES})
-    target_include_directories(libpressio PRIVATE ${LUA_INCLUDE_DIR})
+    find_package(Lua REQUIRED)
+    if(TARGET Lua::Lua)
+      target_link_libraries(libpressio PRIVATE Lua::Lua)
+    else()
+      target_link_libraries(libpressio PRIVATE ${LUA_LIBRARIES})
+      target_include_directories(libpressio PRIVATE ${LUA_INCLUDE_DIRS})
+    endif()
   endif()
+
   libpressio_plugin_file( /compressors/lambda_fn.cc)
 endif()
 
@@ -629,6 +736,7 @@ option(LIBPRESSIO_HAS_LIBDISTRIBUTED "build plugins based on distributed work qu
 if(LIBPRESSIO_HAS_LIBDISTRIBUTED)
   set(LIBPRESSIO_FEATURES "${LIBPRESSIO_FEATURES} distributed")
   find_package(LibDistributed)
+  target_include_directories(libpressio PRIVATE "${LibDistributed_DIR}/../../../include") # FIXME
   target_link_libraries(libpressio PRIVATE LibDistributed::libdistributed)
   libpressio_plugin_file(/compressors/many_independent.cc
     )
@@ -694,17 +802,17 @@ if(LIBPRESSIO_HAS_GRIB)
   libpressio_plugin_file(io/grib.cc)
 endif()
 
-# static libraries and some system linkers will strip the registration classes 
+option(LIBPRESSIO_HAS_MSz "build support for MSz for feature preservation" OFF)
+if(LIBPRESSIO_HAS_MSz)
+  set(LIBPRESSIO_FEATURES "${LIBPRESSIO_FEATURES} MSz")
+  find_package(MSz REQUIRED)
+  target_link_libraries(libpressio PRIVATE MSz::MSz)
+  libpressio_plugin_file(compressors/msz.cc)
+endif()
+
+# static libraries and some system linkers will strip the registration classes
 # causing nothing to be registered
-add_executable(pressio_register_generator src/pressio_register_generator.cc)
-target_compile_features(pressio_register_generator PRIVATE cxx_std_11)
-add_custom_command(
-    OUTPUT pressio_manual_register.cc
-    COMMAND "${CMAKE_CURRENT_BINARY_DIR}/pressio_register_generator" -c "${LIBPRESSIO_BUILT_PLUGINS}" -o "${CMAKE_CURRENT_BINARY_DIR}/pressio_manual_register.cc"
-    COMMENT "generating registration source file"
-    DEPENDS pressio_register_generator ${LIBPRESSIO_BUILT_PLUGINS} src/pressio_register_generator.cc
-    VERBATIM
-)
+include(${CMAKE_CURRENT_SOURCE_DIR}/tools/pressio_manual_register.cmake)
 target_sources(libpressio PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/pressio_manual_register.cc)
 
 configure_file(
@@ -833,7 +941,7 @@ if(BUILD_DOCS)
     )
   add_custom_command(
     OUTPUT "Compressors.md"
-    COMMAND generate_docs -m c -o "${CMAKE_BINARY_DIR}/Compressors.md"
+    COMMAND ${CMAKE_COMMAND} -E env LIBPRESSIO_GENERATE_DOCS_OUTPUT="${CMAKE_BINARY_DIR}/Compressors.md" ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/docs/generate_compressors_docs.cmake"
     DEPENDS generate_docs libpressio
     COMMENT "Documenting Compressors"
     )

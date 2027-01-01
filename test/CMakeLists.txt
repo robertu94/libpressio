@@ -1,5 +1,6 @@
 find_package(GTest)
 if(NOT GTEST_FOUND)
+    message(INFO "Google Test Not Found, installing from source")
 configure_file(GTestCMakeLists.txt.in googletest-download/CMakeLists.txt)
 
 execute_process(COMMAND ${CMAKE_COMMAND} -G "${CMAKE_GENERATOR}" .
@@ -27,13 +28,21 @@ set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 add_subdirectory(${CMAKE_CURRENT_BINARY_DIR}/googletest-src
   ${CMAKE_CURRENT_BINARY_DIR}/googletest-build
   EXCLUDE_FROM_ALL)
+else()
+    message(INFO "Google Test Found!")
 endif()
+# Installed GoogleTest exports namespaced targets; the bundled fallback uses bare names.
+foreach(component gtest gtest_main gmock)
+  if(TARGET GTest::${component} AND NOT TARGET ${component})
+    add_library(${component} ALIAS GTest::${component})
+  endif()
+endforeach()
 include(GoogleTest)
 
 function(add_gtest)
   get_filename_component(test_name ${ARGV0} NAME_WE)
-  add_executable(${test_name} ${ARGV})
-  target_link_libraries(${test_name} PRIVATE libpressio gtest_main gtest gmock)
+  add_executable(${test_name} ${ARGV} test_main.cc)
+  target_link_libraries(${test_name} PRIVATE libpressio GTest::gtest GTest::gmock)
   gtest_discover_tests(${test_name})
 endfunction()
 
@@ -42,6 +51,8 @@ target_include_directories(test_pressio_data PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_gtest(test_pressio_options.cc)
 add_gtest(test_io.cc)
 add_gtest(test_highlevel.cc)
+add_gtest(test_trampoline.cc test_compressor_header.c test_metrics_header.c)
+add_gtest(test_dist_qoi.cc)
 
 if(LIBPRESSIO_HAS_CUDA)
   find_package(CUDAToolkit REQUIRED)
@@ -49,8 +60,25 @@ if(LIBPRESSIO_HAS_CUDA)
     target_link_libraries(test_domain PRIVATE CUDA::cudart)
 endif()
 
-add_executable(test_compressor_integration ./test_compressor_integration.cc mpi_test_main.cc)
-target_link_libraries(test_compressor_integration PRIVATE libpressio gtest gmock ${CMAKE_DL_LIBS})
+if(LIBPRESSIO_HAS_CUSZ OR LIBPRESSIO_HAS_EIP)
+  add_gtest(test_cusz_eip.cc)
+  target_link_libraries(test_cusz_eip PRIVATE CUDA::cudart)
+endif()
+
+if(LIBPRESSIO_HAS_SZGPU)
+  add_gtest(test_szgpu_plugin.cc)
+  target_link_libraries(test_szgpu_plugin PRIVATE szgpu::szgpu)
+endif()
+
+add_executable(test_compressor_integration
+  test_compressor_integration.cc
+  test_dataset_generators.cc
+  mpi_test_main.cc
+  datasets/isabel.cc
+  datasets/nyx_100kb.cc
+  datasets/miranda.cc
+)
+target_link_libraries(test_compressor_integration PRIVATE libpressio GTest::gtest GTest::gmock ${CMAKE_DL_LIBS})
 if(LIBPRESSIO_HAS_MPI)
   target_link_libraries(test_compressor_integration PRIVATE MPI::MPI_CXX)
 endif()
@@ -114,6 +142,21 @@ if(LIBPRESSIO_HAS_LIBDISTRIBUTED AND LIBPRESSIO_HAS_MPI)
   target_link_libraries(test_distributed PRIVATE MPI::MPI_CXX LibDistributed::libdistributed)
 endif()
 
+if(BUILD_PYTHON_WRAPPER)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_test(test_python_numpy_conversions
+    ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/from_numpy.py
+    ${CMAKE_BINARY_DIR}/tools/swig
+  )
+  add_test(test_python_compat
+    ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_python_compat.py
+    ${CMAKE_BINARY_DIR}/tools/swig
+    ${PROJECT_SOURCE_DIR}/tools/swig
+  )
+endif()
+
 if(BUILD_PYTHON_WRAPPER AND LIBPRESSIO_HAS_SZ AND ${LIBPRESSIO_BUILD_MODE} STREQUAL FULL)
   find_package(Python3)
   add_test(test_python_wrapper 
@@ -124,11 +167,6 @@ if(BUILD_PYTHON_WRAPPER AND LIBPRESSIO_HAS_SZ AND ${LIBPRESSIO_BUILD_MODE} STREQ
   add_test(test_python_io_wrapper 
     ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/test_pythonio.py
-    ${CMAKE_BINARY_DIR}/tools/swig
-  )
-  add_test(test_python_numpy_conversions
-    ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/from_numpy.py
     ${CMAKE_BINARY_DIR}/tools/swig
   )
   if(LIBPRESSIO_HAS_ZFP AND LIPBRESSIO_HAS_CUDA)
@@ -151,4 +189,34 @@ endif()
 if(LIBPRESSIO_HAS_SZ AND LIBPRESSIO_HAS_FPZIP AND LIBPRESSIO_BUILD_MODE STREQUAL "FULL")
   add_executable(test_roibin test_roibin.cc)
   target_link_libraries(test_roibin libpressio)
+endif()
+
+if(LIBPRESSIO_HAS_MSz)
+  add_gtest(test_msz.cc)
+  target_link_libraries(test_msz PRIVATE MSz::MSz)
+endif()
+
+if(LIBPRESSIO_HAS_FZGPUMODULES)
+  add_executable(test_fzgm test_fzgm.cc)
+  target_link_libraries(test_fzgm PRIVATE libpressio GTest::gtest_main)
+  gtest_discover_tests(test_fzgm)
+
+  if(BUILD_PYTHON_WRAPPER)
+    find_package(Python3)
+    add_test(test_fzgm_python_wrapper
+      ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test_fzgm_python.py
+      ${CMAKE_BINARY_DIR}/tools/swig
+    )
+    add_test(test_fzgm_config_python
+      ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test_fzgm_config_python.py
+      ${CMAKE_BINARY_DIR}/tools/swig
+    )
+    add_test(test_fzgm_archive_python
+      ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test_fzgm_archive_python.py
+      ${CMAKE_BINARY_DIR}/tools/swig
+    )
+  endif()
 endif()

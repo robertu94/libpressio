@@ -52,6 +52,7 @@ public:
     struct pressio_options options;
     set(options, "pressio:thread_safe", pressio_thread_safety_multiple);
     set(options, "pressio:stability", "experimental");
+    set(options, "pressio:highlevel", std::vector<std::string>{"pressio:abs"});
     return options;
   }
 
@@ -132,7 +133,7 @@ public:
   double eb = 1e-5;
 };
 
-pressio_register plugin(compressor_plugins(), "mgardx", []() {
+pressio_register registration(compressor_plugins(), "mgardx", []() {
   return compat::make_unique<mgardx_compressor_plugin>();
 });
 

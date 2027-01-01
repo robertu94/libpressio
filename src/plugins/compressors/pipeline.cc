@@ -28,7 +28,7 @@ public:
     set(options, "predictors:error_dependent", get_accumulate_configuration("predictors:error_dependent", invalidation_children, invalidations));
     set(options, "predictors:error_agnostic", get_accumulate_configuration("predictors:error_agnostic", invalidation_children, invalidations));
     set(options, "predictors:runtime", get_accumulate_configuration("predictors:runtime", invalidation_children, invalidations));
-    set(options, "pressio:highlevel", get_accumulate_configuration("pressio:highlevel", invalidation_children, std::vector<std::string>{}));
+    set(options, "pressio:highlevel", get_accumulate_configuration("pressio:highlevel", invalidation_children, std::vector<std::string>{"pipeline:pipeline"}));
     return options;
   }
 
@@ -92,7 +92,7 @@ public:
     //output needs to be on the host to add the header
     *output = pressio_data::owning(
             pressio_byte_dtype,
-            {tmp_in.size_in_bytes() + header_size}
+            {tmp_in.size_in_bytes() + static_cast<size_t>(header_size)}
             );
     uint64_t* metadata_ptr = static_cast<uint64_t*>(output->data());
     metadata_ptr[0] = 1; /*version*/

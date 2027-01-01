@@ -3,7 +3,7 @@
 #include <std_compat/memory.h>
 #include <sstream>
 
-namespace libpressio { namespace compressors { namespace switch_plugin {
+namespace libpressio { namespace compressors { namespace switch_ns {
 
 class switch_compressor: public libpressio_compressor_plugin {
   pressio_options get_options_impl() const override {
@@ -49,6 +49,7 @@ for (auto const& child : compressors) {
         set(opts, "predictors:error_dependent", get_accumulate_configuration("predictors:error_dependent", invalidation_children, invalidations));
         set(opts, "predictors:error_agnostic", get_accumulate_configuration("predictors:error_agnostic", invalidation_children, invalidations));
         set(opts, "predictors:runtime", get_accumulate_configuration("predictors:runtime", invalidation_children, invalidations));
+        set(opts, "pressio:highlevel", get_accumulate_configuration("pressio:highlevel", invalidation_children, invalidations));
 
     return opts;
   }

@@ -12,7 +12,7 @@
 #include "pressio_compressor.h"
 #include "std_compat/memory.h"
 
-namespace libpressio { namespace compressors { namespace sampling { 
+namespace libpressio { namespace compressors { namespace sampling_ns {
 
 class sample_compressor_plugin: public libpressio_compressor_plugin {
   public:
@@ -36,6 +36,7 @@ class sample_compressor_plugin: public libpressio_compressor_plugin {
         set(options, "predictors:error_dependent", get_accumulate_configuration("predictors:error_dependent", invalidation_children, invalidations));
         set(options, "predictors:error_agnostic", get_accumulate_configuration("predictors:error_agnostic", invalidation_children, invalidations));
         set(options, "predictors:runtime", get_accumulate_configuration("predictors:runtime", invalidation_children, invalidations));
+        set(options, "pressio:highlevel", get_accumulate_configuration("pressio:highlevel", invalidation_children, invalidations));
 
     return options;
     }

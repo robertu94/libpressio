@@ -5,7 +5,7 @@
 #include <sstream>
 #include <cmath>
 
-namespace libpressio { namespace compressors { namespace log_transform {
+namespace libpressio { namespace compressors { namespace log_transform_ns {
 
 struct log_encoder {
   template <class T>
@@ -81,6 +81,7 @@ y[0] = log(x[0]);
         set(opts, "predictors:error_dependent", get_accumulate_configuration("predictors:error_dependent", invalidation_children, invalidations));
         set(opts, "predictors:error_agnostic", get_accumulate_configuration("predictors:error_agnostic", invalidation_children, invalidations));
         set(opts, "predictors:runtime", get_accumulate_configuration("predictors:runtime", invalidation_children, invalidations));
+        set(opts, "pressio:highlevel", get_accumulate_configuration("pressio:highlevel", invalidation_children, std::vector<std::string>{"log_transform:compressor"}));
 
     return opts;
   }

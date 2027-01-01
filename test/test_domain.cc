@@ -6,6 +6,51 @@
 #include <libpressio_ext/cpp/printers.h>
 #include <sstream>
 #include <string_view>
+#include <stdexcept>
+#include <libpressio_ext/cpp/cuda.h>
+
+namespace {
+struct test_stream {
+    cudaStream_t stream = nullptr;
+    test_stream() {
+        auto status = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
+        if(status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
+    }
+    ~test_stream() { cudaStreamDestroy(stream); }
+};
+}
+
+TEST(Domains, CudaStreamOptionsAndCopies) {
+    int count = 0;
+    if(cudaGetDeviceCount(&count) != cudaSuccess || count == 0) GTEST_SKIP() << "requires CUDA GPU";
+    test_stream stream;
+    auto device = libpressio::domain_plugins().build("cudamalloc");
+    ASSERT_EQ(device->set_options({{"pressio:cuda_stream", std::any(stream.stream)}}), 0);
+    EXPECT_EQ(libpressio::domains::cuda_stream(*device->clone()), stream.stream);
+    EXPECT_NE(device->set_options({{"pressio:cuda_stream", std::any(42)}}), 0);
+    EXPECT_NE(device->set_options({{"pressio:cuda_stream", std::string("invalid")}}), 0);
+    EXPECT_EQ(libpressio::domains::cuda_stream(*device), stream.stream);
+    auto pinned = libpressio::domain_plugins().build("cudamallochost");
+    ASSERT_EQ(pinned->set_options({{"pressio:cuda_stream", std::any(stream.stream)}}), 0);
+    EXPECT_EQ(libpressio::domains::cuda_stream(*pinned->clone()), stream.stream);
+    auto src = pressio_data::owning(pressio_byte_dtype, {4096}, device);
+    auto dst = pressio_data::owning(pressio_byte_dtype, {4096}, device);
+    ASSERT_EQ(cudaMemsetAsync(src.data(), 37, src.size_in_bytes(), stream.stream), cudaSuccess);
+    device->memcpy(dst.data(), src.data(), src.size_in_bytes());
+    auto view = pressio_data::nonowning(dst);
+    EXPECT_EQ(libpressio::domains::cuda_stream(*view.domain()), stream.stream);
+    EXPECT_EQ(libpressio::domains::cuda_stream(*view.domain()->clone()), stream.stream);
+    auto host = domain_manager().make_readable(pinned, view);
+    for(size_t i = 0; i < host.size_in_bytes(); ++i)
+        ASSERT_EQ(static_cast<unsigned char*>(host.data())[i], 37);
+    auto back = domain_manager().make_readable(device, host);
+    ASSERT_EQ(cudaMemsetAsync(back.data(), 19, back.size_in_bytes(), stream.stream), cudaSuccess);
+    auto pageable = domain_manager().make_readable(libpressio::domain_plugins().build("malloc"), back);
+    for(size_t i = 0; i < pageable.size_in_bytes(); ++i)
+        ASSERT_EQ(static_cast<unsigned char*>(pageable.data())[i], 19);
+    ASSERT_EQ(device->set_options({{"pressio:cuda_stream", std::any(cudaStream_t(nullptr))}}), 0);
+    EXPECT_EQ(libpressio::domains::cuda_stream(*device), nullptr);
+}
 
 
 using namespace ::libpressio::domains;

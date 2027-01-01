@@ -3,12 +3,17 @@
 #include <libpressio_ext/cpp/domain_send.h>
 #include <libpressio_ext/cpp/registry.h>
 #include <cuda_runtime.h>
+#include <libpressio_ext/cpp/cuda.h>
+#include "../cuda_error.h"
 /**
  * \file
  * \brief domain for cudaMalloc/cudaFree
  */
 namespace libpressio { namespace domains { namespace cuda_ns {
-struct pressio_cudamalloc_domain: public pressio_domain {
+struct pressio_cudamalloc_domain: public pressio_domain, cuda_stream_options {
+    int set_options_impl(domain_options const& opts) override { return set_stream_options(opts, get_name()); }
+    domain_options get_options_impl() const override { return stream_options(get_name()); }
+    domain_options get_documentation_impl() const override { return stream_documentation(get_name()); }
     void* alloc(size_t n) override {
         void* ptr = nullptr;
         auto err = cudaMalloc(&ptr, n);
@@ -24,7 +29,7 @@ struct pressio_cudamalloc_domain: public pressio_domain {
         }
     }
     void memcpy(void* dst, void* src, size_t n) override {
-        cudaMemcpy(dst, src, n, cudaMemcpyDeviceToDevice);
+        cuda_copy(dst, src, n, cudaMemcpyDeviceToDevice, stream);
     }
     bool equal(pressio_domain const& rhs) const noexcept override {
         return dynamic_cast<pressio_cudamalloc_domain const*>(&rhs) != nullptr;

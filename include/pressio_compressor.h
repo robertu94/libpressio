@@ -1,4 +1,5 @@
-#include "stddef.h"
+#include <stddef.h>
+#include <stdbool.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -10,6 +11,7 @@ extern "C" {
  *  \brief Compress, decompress, and configure pressio and lossless compressors
  * */
 
+struct pressio;
 struct pressio_compressor;
 struct pressio_data;
 struct pressio_options;
@@ -198,18 +200,18 @@ struct pressio_compressor* pressio_compressor_clone(struct pressio_compressor* c
 const char* pressio_compressor_get_prefix(const struct pressio_compressor* compressor);
 
 /**
- * Assign a new name to a compressor.  Names are used to prefix options in meta-compressors.
+ * Assign a new name to a compressor. Names are used to prefix options in
+ * meta-compressors.
  *
- * sub-compressors will be renamed either by the of the sub-compressors prefix
- * or by the $prefix:name configuration option
+ * Sub-compressors are renamed either by their sub-compressor prefix or by the
+ * `$prefix:name` configuration option.
  *
- * i.e. for some new_name and a compressor with prefix foo and subcompressors
- * with prefixs "abc", "def", "ghi" respectively
+ * For example, if `foo:names = ['one', 'two', 'three']`, the resulting names
+ * become `$new_name/one`, `$new_name/two`, and `$new_name/three`. Otherwise,
+ * the sub-compressors keep their prefixes and become `$new_name/abc`,
+ * `$new_name/def`, and `$new_name/ghi`.
  *
- * - if foo:names = ['one', 'two', 'three'], then the names will be `$new_name/one, $new_name/two $new_name/three
- * - otherwise the names will be $new_name/abc, $new_name/def, $new_name/ghi
- *
- * \param[in] compressor the compressor to get the name of
+ * \param[in] compressor the compressor whose name will be updated
  * \param[in] new_name the name to set
  */
 void pressio_compressor_set_name(struct pressio_compressor* compressor, const char* new_name);
@@ -319,6 +321,31 @@ int pressio_compressor_decompress_many(struct pressio_compressor* compressor,
     struct pressio_data const*const in[], size_t num_inputs,
     struct pressio_data * out[], size_t num_outputs
     );
+
+bool pressio_register_compressor(
+    struct pressio* library,
+    void* auxiliary,
+    struct pressio_options* (*get_configuration_impl_trampoline)(void const *),
+    struct pressio_options* (*get_documentation_impl_trampoline)(void const *),
+    struct pressio_options* (*get_options_impl_trampoline)(void const *),
+    int (*check_options_impl_trampoline)(void*, struct pressio_options const *),
+    int (*set_options_impl_trampoline)(void*, struct pressio_options const *),
+    int (*compress_impl_trampoline)(void*, struct pressio_data const *, struct pressio_data*),
+    int (*decompress_impl_trampoline)(void*, struct pressio_data const *, struct pressio_data*),
+    int (*compress_many_impl_trampoline)(void*, struct pressio_data const * const *, size_t, struct pressio_data * *, size_t),
+    int (*decompress_many_impl_trampoline)(void*, struct pressio_data const * const *, size_t, struct pressio_data * *, size_t),
+    int major_version_trampoline,
+    int minor_version_trampoline,
+    int patch_version_trampoline,
+    int revision_version_trampoline,
+    const char* version_trampoline,
+    const char* prefix_trampoline,
+    struct pressio_options* (*get_metrics_results_impl_trampoline)(void const *),
+    int (*error_code_trampoline)(void const *),
+    const char* (*error_msg_trampoline)(void const *),
+    void* (*clone_trampoline)(void const *),
+    void (*release_trampoline)(void*)
+);
 
 #endif
 

@@ -1,12 +1,17 @@
 #include <libpressio_ext/cpp/domain.h>
 #include <libpressio_ext/cpp/registry.h>
 #include <cuda_runtime.h>
+#include <libpressio_ext/cpp/cuda.h>
+#include "../cuda_error.h"
 /**
  * \file
  * \brief domain for cudamallochost/cudaFree
  */
 namespace libpressio {namespace domains { namespace cudahost_ns {
-struct pressio_cudamallochost_domain: public pressio_domain, std::enable_shared_from_this<pressio_cudamallochost_domain> {
+struct pressio_cudamallochost_domain: public pressio_domain, cuda_stream_options {
+    int set_options_impl(domain_options const& opts) override { return set_stream_options(opts, get_name()); }
+    domain_options get_options_impl() const override { return stream_options(get_name()); }
+    domain_options get_documentation_impl() const override { return stream_documentation(get_name()); }
     void* alloc(size_t n) override {
         void* ptr = nullptr;
         auto err = cudaMallocHost(&ptr, n);
@@ -29,7 +34,7 @@ struct pressio_cudamallochost_domain: public pressio_domain, std::enable_shared_
     }
 
     void memcpy(void* dst, void* src, size_t n) override {
-        cudaMemcpy(dst, src, n, cudaMemcpyHostToHost);
+        cuda_copy(dst, src, n, cudaMemcpyHostToHost, stream);
     }
     bool equal(pressio_domain const& rhs) const noexcept override {
         return dynamic_cast<pressio_cudamallochost_domain const*>(&rhs) != nullptr;
@@ -39,7 +44,7 @@ struct pressio_cudamallochost_domain: public pressio_domain, std::enable_shared_
         return pfx;
     }
     std::shared_ptr<pressio_domain> clone() override {
-        return shared_from_this();
+        return std::make_shared<pressio_cudamallochost_domain>(*this);
     }
 };
 

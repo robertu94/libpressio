@@ -30,7 +30,7 @@ public:
     set(options, "predictors:error_dependent", get_accumulate_configuration("predictors:error_dependent", invalidation_children, invalidations));
     set(options, "predictors:error_agnostic", get_accumulate_configuration("predictors:error_agnostic", invalidation_children, invalidations));
     set(options, "predictors:runtime", get_accumulate_configuration("predictors:runtime", invalidation_children, invalidations));
-    set(options, "pressio:highlevel", get_accumulate_configuration("pressio:highlevel", invalidation_children, std::vector<std::string>{}));
+    set(options, "pressio:highlevel", get_accumulate_configuration("pressio:highlevel", invalidation_children, std::vector<std::string>{"cast:dtype", "cast:compressor"}));
     return options;
   }
 
@@ -88,7 +88,8 @@ public:
   const char* prefix() const override { return "cast"; }
 
   void set_name_impl(std::string const& new_name) override {
-      compressor->set_name(new_name + "/casted");
+      if(!new_name.empty()) compressor->set_name(new_name + "/casted");
+      else compressor->set_name("");
   }
   pressio_options get_metrics_results_impl() const override {
     return compressor->get_metrics_results();

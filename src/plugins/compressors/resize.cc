@@ -11,7 +11,7 @@
 #include "pressio_compressor.h"
 #include "std_compat/memory.h"
 
-namespace libpressio { namespace compressors { namespace resize {
+namespace libpressio { namespace compressors { namespace resize_ns {
 
 class resize_meta_compressor_plugin : public libpressio_compressor_plugin
 {
@@ -38,6 +38,7 @@ public:
         set(options, "predictors:error_dependent", get_accumulate_configuration("predictors:error_dependent", invalidation_children, {}));
         set(options, "predictors:error_agnostic", get_accumulate_configuration("predictors:error_agnostic", invalidation_children, invalidations));
         set(options, "predictors:runtime", get_accumulate_configuration("predictors:runtime", invalidation_children, {}));
+        set(options, "pressio:highlevel", get_accumulate_configuration("pressio:highlevel", invalidation_children, std::vector<std::string>{"resize:compressed_dims", "resize:decompressed_dims", "resize:compressor"}));
 
     return options;
   }
