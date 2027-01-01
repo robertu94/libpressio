@@ -51,6 +51,7 @@ target_include_directories(test_pressio_data PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_gtest(test_pressio_options.cc)
 add_gtest(test_io.cc)
 add_gtest(test_highlevel.cc)
+add_gtest(test_trampoline.cc test_compressor_header.c test_metrics_header.c)
 add_gtest(test_dist_qoi.cc)
 
 if(LIBPRESSIO_HAS_CUDA)

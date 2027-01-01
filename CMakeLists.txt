@@ -90,7 +90,9 @@ add_library(libpressio
 
   ./src/plugins/domains/base.cc
   ./src/plugins/compressors/compressor_base.cc
+  ./src/plugins/compressors/trampoline.cc
   ./src/plugins/metrics/metrics_base.cc
+  ./src/plugins/metrics/trampoline.cc
   ./src/plugins/io/io.cc
 
   ./src/plugins/domains/user.cc
@@ -734,6 +736,7 @@ option(LIBPRESSIO_HAS_LIBDISTRIBUTED "build plugins based on distributed work qu
 if(LIBPRESSIO_HAS_LIBDISTRIBUTED)
   set(LIBPRESSIO_FEATURES "${LIBPRESSIO_FEATURES} distributed")
   find_package(LibDistributed)
+  target_include_directories(libpressio PRIVATE "${LibDistributed_DIR}/../../../include") # FIXME
   target_link_libraries(libpressio PRIVATE LibDistributed::libdistributed)
   libpressio_plugin_file(/compressors/many_independent.cc
     )
